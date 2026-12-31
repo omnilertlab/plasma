@@ -35,8 +35,8 @@ plasma          # keyboard-first dashboard
 ```
 
 Or download the binary directly from
-[Releases](https://github.com/omnilertlab/plasma/releases) (Linux x86_64,
-macOS Apple Silicon when the CI build is green), verify it against
+[Releases](https://github.com/omnilertlab/plasma/releases) (Linux x86_64
+0.91 MB, macOS Apple Silicon 0.84 MB), verify it against
 `SHA256SUMS`, and put it anywhere on your `PATH`. It is one file, linked
 only against libc.
 

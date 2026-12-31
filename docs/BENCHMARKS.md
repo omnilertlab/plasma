@@ -32,8 +32,9 @@ Caveats, plainly:
 - `doctor`/`ps` timings are against the **fixture**, not a real daemon.
   A real Docker daemon adds its own latency, especially `/system/df`
   with many images/volumes. Plasma's own overhead is the small part.
-- macOS binary size/RAM are **not claimed** until the macOS CI build is
-  green and measured there. The README's 0.91 MB is Linux x86_64.
+- macOS Apple Silicon binary: **835,971 bytes = 0.84 MB** (GitHub
+  Actions macos-15 build, same flags). macOS idle RAM/startup are not
+  yet measured on real Mac hardware — only the size is claimed.
 - RSS is resident set size of the Plasma process only. Your runtime's
   VM (Docker Desktop/Colima) uses whatever it uses — Plasma does not
   change that, and does not claim to.
