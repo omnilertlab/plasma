@@ -30,6 +30,7 @@ containers (labelled on screen). Your containers will look less tidy.</sub>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh
+# or: brew install omnilertlab/tap/plasma
 plasma doctor   # finds your Docker / Podman / Colima / OrbStack socket
 plasma          # keyboard-first dashboard
 ```
