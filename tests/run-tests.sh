@@ -43,7 +43,7 @@ MCP_OUT="$(printf '%s\n%s\n%s\n%s\n%s\n' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reclaim_preview","arguments":{}}}' \
   '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"stop_container","arguments":{"container":"cache"}}}' \
-  | timeout 10 "$BIN" mcp)"
+  | "$BIN" mcp)"
 contains "$MCP_OUT" "list_containers"; check "mcp tools/list" $?
 contains "$MCP_OUT" "11378000000"; check "mcp reclaim_preview exact bytes" $?
 contains "$MCP_OUT" "Refusing to stop"; check "mcp write confirm-gated" $?
@@ -64,7 +64,7 @@ OUT="$("$BIN" start cache)"; contains "$OUT" "ok"; check "start container" $?
 OUT="$("$BIN" restart shop)"; contains "$OUT" "shop-web"; check "restart compose project" $?
 
 # No-runtime path
-OUT="$(PLASMA_SOCKET=/tmp/plasma-no-such.sock "$BIN" doctor 2>&1)"; CODE=$?
+OUT="$("$BIN" --socket /tmp/plasma-no-such.sock doctor 2>&1)"; CODE=$?
 [ "$CODE" -eq 3 ]; check "no runtime exit code 3" $?
 contains "$OUT" "no container runtime found"; check "no runtime message" $?
 "$BIN" nonsense-command >/dev/null 2>&1; [ $? -eq 2 ]; check "unknown command exit code 2" $?

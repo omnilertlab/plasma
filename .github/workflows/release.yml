@@ -41,6 +41,7 @@ jobs:
           blood test
           blood build --release --opt=z --lto=full -o plasma
           bash tests/run-tests.sh ./plasma
+          if [ "$RUNNER_OS" = "Linux" ]; then ./plasma doctor; ./plasma ps --json > /dev/null; fi
           cp plasma "${{ matrix.asset }}"
           ls -lh "${{ matrix.asset }}"
 

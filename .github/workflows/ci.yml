@@ -48,6 +48,13 @@ jobs:
       - name: Integration tests vs fake Docker
         run: bash tests/run-tests.sh ./plasma
 
+      - name: Smoke vs real Docker daemon (Linux runner)
+        if: runner.os == 'Linux'
+        run: |
+          ./plasma doctor
+          ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); print('real daemon containers:', len(d['containers']))"
+          ./plasma reclaim --dry-run
+
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
