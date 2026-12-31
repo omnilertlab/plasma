@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="160" viewBox="0 0 560 160"><g transform="translate(8,8) scale(2.25)"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="10" y1="54" x2="46" y2="12">
+<stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#A78BFA"/></linearGradient></defs>
+<g fill="url(#g)">
+<rect x="10" y="14" width="11" height="40" rx="3"/>
+<rect x="10" y="14" width="33" height="9" rx="3"/>
+<rect x="32" y="14" width="11" height="24" rx="3"/>
+<rect x="10" y="29" width="33" height="9" rx="3"/>
+</g>
+<g fill="url(#g)">
+<circle cx="49" cy="20" r="3.4"/>
+<circle cx="55.5" cy="12.5" r="2.4" opacity=".75"/>
+<circle cx="60" cy="6" r="1.6" opacity=".5"/>
+</g></g><text x="156" y="98" font-family="-apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif" font-size="72" font-weight="700" letter-spacing="-2.5" fill="#0B1226">plasma</text><text x="160" y="132" font-family="-apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif" font-size="21" font-weight="500" letter-spacing=".2" fill="#475569">Docker Desktop, minus the desktop</text></svg>

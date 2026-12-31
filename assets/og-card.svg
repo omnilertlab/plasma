@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="#0A1128"/>
+<defs><radialGradient id="glow" cx=".78" cy=".18" r=".75">
+<stop offset="0" stop-color="#A78BFA" stop-opacity=".15"/><stop offset="1" stop-color="#A78BFA" stop-opacity="0"/></radialGradient></defs>
+<rect width="1200" height="630" fill="url(#glow)"/>
+<g transform="translate(90,84) scale(2.1)"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="10" y1="54" x2="46" y2="12">
+<stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#A78BFA"/></linearGradient></defs>
+<g fill="url(#g)">
+<rect x="10" y="14" width="11" height="40" rx="3"/>
+<rect x="10" y="14" width="33" height="9" rx="3"/>
+<rect x="32" y="14" width="11" height="24" rx="3"/>
+<rect x="10" y="29" width="33" height="9" rx="3"/>
+</g>
+<g fill="url(#g)">
+<circle cx="49" cy="20" r="3.4"/>
+<circle cx="55.5" cy="12.5" r="2.4" opacity=".75"/>
+<circle cx="60" cy="6" r="1.6" opacity=".5"/>
+</g></g>
+<text x="252" y="188" font-family="-apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif" font-size="76" font-weight="700" letter-spacing="-2.5" fill="#F8FAFC">plasma</text>
+<text x="94" y="330" font-family="-apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif" font-size="58" font-weight="700" letter-spacing="-1.5" fill="#F8FAFC">Docker Desktop,</text>
+<text x="94" y="402" font-family="-apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif" font-size="58" font-weight="700" letter-spacing="-1.5" fill="#22D3EE">minus the desktop.</text>
+<text x="94" y="478" font-family="-apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif" font-size="27" font-weight="500" fill="#94A3B8">A container dashboard in a single 0.91 MB binary.</text>
+<g opacity=".9"><rect x="760" y="120" width="360" height="390" rx="18" fill="#0E1730" stroke="#1E2A4A" stroke-width="2"/>
+<circle cx="792" cy="152" r="7" fill="#334155"/><circle cx="818" cy="152" r="7" fill="#334155"/><circle cx="844" cy="152" r="7" fill="#334155"/>
+<g font-family="-apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif" font-size="19" fill="#94A3B8">
+<text x="792" y="212">web</text><text x="792" y="268">api</text><text x="792" y="324">db</text><text x="792" y="380">cache</text></g>
+<g><circle cx="1078" cy="205" r="7" fill="#34D399"/><circle cx="1078" cy="261" r="7" fill="#34D399"/><circle cx="1078" cy="317" r="7" fill="#34D399"/><circle cx="1078" cy="373" r="7" fill="#FBBF24"/></g>
+<g stroke="#1E2A4A" stroke-width="2"><line x1="792" y1="232" x2="1088" y2="232"/><line x1="792" y1="288" x2="1088" y2="288"/><line x1="792" y1="344" x2="1088" y2="344"/><line x1="792" y1="400" x2="1088" y2="400"/></g>
+<rect x="792" y="428" width="150" height="14" rx="7" fill="#22D3EE" opacity=".8"/><rect x="792" y="456" width="96" height="14" rx="7" fill="#A78BFA" opacity=".8"/></g>
+<text x="94" y="556" font-family="-apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif" font-size="23" font-weight="600" letter-spacing="2" fill="#64748B">OMNILERTLAB</text></svg>

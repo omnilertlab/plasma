@@ -1,0 +1,4 @@
+/plasma
+/plasma-generic
+*.sock
+__pycache__/

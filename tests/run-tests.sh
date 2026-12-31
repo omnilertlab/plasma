@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Integration tests: Plasma vs the fake Docker fixture (tests/fake-docker.py).
+# Usage: tests/run-tests.sh [path-to-plasma-binary]
+set -u
+cd "$(dirname "$0")/.."
+BIN="${1:-./plasma}"
+SOCK="$(mktemp -u /tmp/plasma-test-XXXXXX.sock)"
+PASS=0; FAIL=0
+check() { # name, condition-result
+  if [ "$2" -eq 0 ]; then PASS=$((PASS+1)); echo "ok   $1";
+  else FAIL=$((FAIL+1)); echo "FAIL $1"; fi
+}
+contains() { case "$1" in *"$2"*) return 0;; *) return 1;; esac; }
+
+python3 tests/fake-docker.py "$SOCK" >/tmp/plasma-fake-test.log 2>&1 &
+FAKE_PID=$!
+trap 'kill $FAKE_PID 2>/dev/null; rm -f "$SOCK"' EXIT
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "$SOCK" ] && break; sleep 0.3; done
+export PLASMA_SOCKET="$SOCK"
+
+OUT="$("$BIN" doctor)"; check "doctor finds runtime" $?
+contains "$OUT" "containers: 7"; check "doctor counts containers" $?
+OUT="$("$BIN" ps)"; contains "$OUT" "shop-db"; check "ps lists containers" $?
+contains "$OUT" "reclaimable 11.38 GB"; check "ps header reclaimable" $?
+contains "$OUT" "COMPOSE PROJECTS"; check "ps compose grouping" $?
+contains "$OUT" "old-backups-2025"; check "ps volumes ranked" $?
+"$BIN" ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['reclaimable_bytes']==11378000000, d['reclaimable_bytes']; assert len(d['containers'])==7"
+check "ps --json valid + reclaimable bytes exact" $?
+OUT="$("$BIN" reclaim --dry-run)"; contains "$OUT" "nothing has been deleted"; check "reclaim dry-run banner" $?
+contains "$OUT" "NOT included unless you explicitly opt in"; check "volumes excluded by default" $?
+"$BIN" reclaim --dry-run --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['dry_run'] and d['total_bytes']==11378000000 and d['volume_total_bytes']==4620000000 and all(i['kind']!='volume' for i in d['items'])"
+check "reclaim dry-run json exact, no volumes in items" $?
+OUT="$("$BIN" why worker-old)"; contains "$OUT" "out-of-memory killer"; check "why OOM explanation" $?
+contains "$OUT" "Killed"; check "why shows last logs (demuxed)" $?
+OUT="$("$BIN" why docs-preview)"; contains "$OUT" "Exited cleanly"; check "why clean exit" $?
+OUT="$("$BIN" ports)"; contains "$OUT" "localhost:8080"; check "port map" $?
+OUT="$("$BIN" logs shop-web)"; contains "$OUT" "ready"; check "logs demuxed" $?
+OUT="$("$BIN" logs shop)"; contains "$OUT" "shop-api"; check "compose project logs" $?
+# MCP handshake + tools
+MCP_OUT="$(printf '%s\n%s\n%s\n%s\n%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reclaim_preview","arguments":{}}}' \
+  '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"stop_container","arguments":{"container":"cache"}}}' \
+  | timeout 10 "$BIN" mcp)"
+contains "$MCP_OUT" "list_containers"; check "mcp tools/list" $?
+contains "$MCP_OUT" "11378000000"; check "mcp reclaim_preview exact bytes" $?
+contains "$MCP_OUT" "Refusing to stop"; check "mcp write confirm-gated" $?
+
+# Reclaim execute (no volumes): freed must equal preview
+OUT="$(echo y | "$BIN" reclaim)"
+contains "$OUT" "Reclaimed 11.38 GB"; check "reclaim executes previewed bytes" $?
+OUT="$("$BIN" ps)"; contains "$OUT" "reclaimable 0 B"; check "after reclaim nothing left (excl volumes)" $?
+contains "$OUT" "old-backups-2025"; check "volumes untouched by reclaim" $?
+# Volume reclaim requires typed confirm; wrong answer deletes nothing
+OUT="$(echo no | "$BIN" reclaim --volumes)"; CODE=$?
+[ "$CODE" -ne 0 ]; check "volume reclaim wrong confirm refused" $?
+OUT="$(echo 'DELETE VOLUMES' | "$BIN" reclaim --volumes)"
+contains "$OUT" "Reclaimed 4.62 GB"; check "volume reclaim with typed confirm" $?
+
+OUT="$("$BIN" stop cache)"; contains "$OUT" "ok"; check "stop container" $?
+OUT="$("$BIN" start cache)"; contains "$OUT" "ok"; check "start container" $?
+OUT="$("$BIN" restart shop)"; contains "$OUT" "shop-web"; check "restart compose project" $?
+
+# No-runtime path
+OUT="$(PLASMA_SOCKET=/tmp/plasma-no-such.sock "$BIN" doctor 2>&1)"; CODE=$?
+[ "$CODE" -eq 3 ]; check "no runtime exit code 3" $?
+contains "$OUT" "no container runtime found"; check "no runtime message" $?
+"$BIN" nonsense-command >/dev/null 2>&1; [ $? -eq 2 ]; check "unknown command exit code 2" $?
+"$BIN" why no-such-container >/dev/null 2>&1; [ $? -eq 1 ]; check "why unknown container exit code 1" $?
+
+echo "---"
+echo "passed=$PASS failed=$FAIL"
+[ "$FAIL" -eq 0 ]

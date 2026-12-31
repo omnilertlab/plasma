@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: plasma-linux-x86_64
+          - os: macos-15
+            asset: plasma-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Blood package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-pkgs-${{ matrix.os }}-${{ hashFiles('package.lock') }}
+
+      - name: Check, test, build
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood check
+          blood test
+          blood build --release --opt=z --lto=full -o plasma
+          bash tests/run-tests.sh ./plasma
+          cp plasma "${{ matrix.asset }}"
+          ls -lh "${{ matrix.asset }}"
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum plasma-* > SHA256SUMS
+          cat SHA256SUMS
+          ls -lh
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/plasma-* dist/SHA256SUMS \
+            --repo "${{ github.repository }}" \
+            --title "Plasma ${{ github.ref_name }}" \
+            --generate-notes

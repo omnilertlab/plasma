@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plasma — Docker Desktop, minus the desktop</title>
+<meta name="description" content="A container dashboard in a single 0.91 MB binary.">
+<meta property="og:title" content="Plasma — Docker Desktop, minus the desktop">
+<meta property="og:image" content="og-card.png">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<style>
+:root{--navy:#0A1128;--panel:#0E1730;--line:#1E2A4A;--ink:#F8FAFC;--mut:#94A3B8;--cyan:#22D3EE;--violet:#A78BFA}
+*{box-sizing:border-box;margin:0}body{background:var(--navy);color:var(--ink);
+font:16px/1.6 -apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif}
+.wrap{max-width:1060px;margin:0 auto;padding:0 24px}
+header{display:flex;justify-content:space-between;align-items:center;padding:22px 0}
+.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:22px;letter-spacing:-.5px}
+nav a{color:var(--mut);text-decoration:none;margin-left:26px;font-weight:500}nav a:hover{color:var(--ink)}
+.hero{text-align:center;padding:72px 0 40px;position:relative}
+.hero:before{content:"";position:absolute;inset:0 0 auto;height:520px;pointer-events:none;
+background:radial-gradient(620px 340px at 50% 120px,rgba(167,139,250,.16),transparent 70%)}
+h1{font-size:clamp(40px,7vw,72px);line-height:1.05;letter-spacing:-2px;font-weight:800;position:relative}
+h1 .grad{background:linear-gradient(90deg,var(--cyan),var(--violet));-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{color:var(--mut);font-size:clamp(17px,2.4vw,21px);max-width:640px;margin:22px auto 34px;position:relative}
+.cta{display:inline-flex;gap:14px;flex-wrap:wrap;justify-content:center;position:relative}
+.btn{padding:14px 28px;border-radius:12px;font-weight:700;text-decoration:none;font-size:16px}
+.btn-p{background:linear-gradient(90deg,var(--cyan),var(--violet));color:#0A1128}
+.btn-s{border:1px solid var(--line);color:var(--ink);background:var(--panel)}
+.demo{margin:56px auto 0;max-width:900px;background:var(--panel);border:1px solid var(--line);
+border-radius:18px;padding:18px;text-align:left;box-shadow:0 30px 80px rgba(0,0,0,.45)}
+.demo .bar{display:flex;gap:8px;margin-bottom:16px}.demo .bar i{width:12px;height:12px;border-radius:50%;background:#334155}
+.demo .ph{border:1.5px dashed var(--line);border-radius:12px;padding:64px 20px;text-align:center;color:var(--mut)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:64px 0}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:28px;text-align:center}
+.stat b{display:block;font-size:38px;letter-spacing:-1px}
+.stat span{color:var(--mut);font-size:14px;text-transform:uppercase;letter-spacing:1.5px}
+section{padding:40px 0}h2{font-size:32px;letter-spacing:-1px;margin-bottom:20px}
+pre{background:#070D1F;border:1px solid var(--line);border-radius:14px;padding:20px;overflow-x:auto;
+font:15px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#CBD5E1}
+pre .c{color:#64748B}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+th,td{padding:16px 20px;text-align:left;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:600}td:first-child{font-weight:600}
+.yes{color:#34D399}.no{color:#64748B}
+footer{border-top:1px solid var(--line);padding:32px 0 48px;color:var(--mut);display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+@media(max-width:640px){.stats{grid-template-columns:1fr}nav a{margin-left:16px}th,td{padding:12px}}
+</style></head><body><div class="wrap">
+<header>
+  <div class="brand"><svg width="34" height="34" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="10" y1="54" x2="46" y2="12"><stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#A78BFA"/></linearGradient></defs><g fill="url(#g)"><rect x="10" y="14" width="11" height="40" rx="3"/><rect x="10" y="14" width="33" height="9" rx="3"/><rect x="32" y="14" width="11" height="24" rx="3"/><rect x="10" y="29" width="33" height="9" rx="3"/></g><g fill="#A78BFA"><circle cx="49" cy="20" r="3.4"/><circle cx="55.5" cy="12.5" r="2.4" opacity=".75"/><circle cx="60" cy="6" r="1.6" opacity=".5"/></g></svg>plasma</div>
+  <nav><a href="#install">Install</a><a href="#compare">Compare</a><a href="https://github.com/omnilertlab/plasma">GitHub</a></nav>
+</header>
+
+<div class="hero">
+  <h1>Docker Desktop,<br><span class="grad">minus the desktop.</span></h1>
+  <p class="sub">Plasma is a container dashboard in a single 0.91 MB binary.
+  No Electron, no account, no telemetry. Works with the Docker, Podman, Colima or OrbStack you already run — Plasma is the dashboard, not a runtime.</p>
+  <div class="cta">
+    <a class="btn btn-p" href="#install">Install Plasma</a>
+    <a class="btn btn-s" href="https://github.com/omnilertlab/plasma">★ Star on GitHub</a>
+  </div>
+  <div class="demo"><div class="bar"><i></i><i></i><i></i></div>
+    <img src="demo.gif" alt="Plasma demo: doctor, cost view, reclaim preview, reclaim, why-did-it-die, ports (demo data)" style="width:100%;border-radius:12px;display:block">
+  </div>
+</div>
+
+<div class="stats">
+  <div class="stat"><b>0.91 MB</b><span>single binary</span></div>
+  <div class="stat"><b>~3.0 MB</b><span>idle memory</span></div>
+  <div class="stat"><b>~1.2 ms</b><span>cold start</span></div>
+</div>
+
+<section id="install"><h2>Install</h2>
+<pre><span class="c"># one binary, no dependencies</span>
+curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh
+plasma doctor   <span class="c"># finds your runtime socket</span>
+plasma          <span class="c"># keyboard-first dashboard</span>
+plasma reclaim --dry-run   <span class="c"># exact preview, deletes nothing</span></pre>
+</section>
+
+<section id="compare"><h2>Why Plasma</h2>
+<table>
+<tr><th></th><th>Plasma</th><th>Docker Desktop</th></tr>
+<tr><td>Download size</td><td>0.91 MB</td><td>~2.1 GB*</td></tr>
+<tr><td>Idle memory</td><td>~3.0 MB</td><td>2.9 GB*</td></tr>
+<tr><td>Account required</td><td class="yes">No</td><td class="no">Yes, for some features</td></tr>
+<tr><td>Built-in MCP for AI agents</td><td class="yes">Yes</td><td class="no">No</td></tr>
+<tr><td>Licence</td><td class="yes">Open source</td><td class="no">Proprietary terms apply</td></tr>
+</table>
+<p style="color:var(--mut);margin-top:14px;font-size:14px">Plasma figures measured 1 Jan 2027 on Linux x86_64 — method in docs/BENCHMARKS.md. *Docker Desktop figures: Dec 2026 M4 Mac comparison (computingforgeeks.com), including its engine VM; Plasma cannot shrink that VM, it replaces the dashboard on top of your runtime.</p>
+</section>
+
+<footer><span>Plasma by OmniLertLab</span><span>Written in Blood · MIT · No account, no telemetry</span></footer>
+</div></body></html>

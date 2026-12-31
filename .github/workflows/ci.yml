@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: plasma-linux-x86_64
+          - os: macos-15
+            asset: plasma-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Blood package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood
+          key: blood-pkgs-${{ matrix.os }}-${{ hashFiles('package.lock') }}
+
+      - name: Check + unit tests
+        run: |
+          blood --version
+          blood check
+          blood test
+
+      - name: Build release binary
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build --release --opt=z --lto=full -o plasma
+          ls -lh plasma
+          ./plasma version
+
+      - name: Integration tests vs fake Docker
+        run: bash tests/run-tests.sh ./plasma
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: plasma
