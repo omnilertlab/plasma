@@ -1,11 +1,13 @@
 <div align="center">
 
-<img src="assets/readme-hero.png" alt="Plasma — Docker Desktop, minus the desktop" width="720">
+<img src="assets/readme-hero.png" alt="Plasma — a sub-1MB container TUI and safe MCP server" width="720">
 
-**Docker Desktop, minus the desktop.**
+**A sub-1MB container TUI + safe MCP server: disk reclaim,
+OOM crash diagnostics and port maps.**
 
 A **0.91 MB** native dashboard for every container on your machine —
-Docker, Podman, Colima or OrbStack. See what each container costs you in
+Docker today; Podman, Colima and OrbStack sockets auto-detected but
+**experimental (not yet verified on real machines — see Honesty box)**. See what each container costs you in
 RAM and disk, reclaim gigabytes with an exact preview first, and let your
 AI agent inspect it all over MCP.
 
@@ -133,7 +135,7 @@ reclaim?"* — it will answer with exact gigabytes.
 | App size | **0.91 MB**¹ | ~2.1 GB² | ~15–30 MB | server image + DB |
 | Idle RAM (dashboard) | **~3.0 MB**¹ | 2.9 GB² (engine + 1 nginx) | tens of MB | server + browser tab |
 | Cold start | **~1.2 ms**¹ | 2.4 s to API-ready² | <1 s | boot + login |
-| Works with Docker / Podman / Colima / OrbStack | ✅ all four, auto-detected | Docker only | one socket; Podman unofficial | ✅ (server-side) |
+| Works with Docker / Podman / Colima / OrbStack | ✅ Docker verified in CI; other three auto-detected, experimental/untested | Docker only | one socket; Podman unofficial | ✅ (server-side) |
 | "What ate my disk?" ranked by GB | ✅ | buried | ❌ | ◐ |
 | Reclaim with exact dry-run preview | ✅ volumes separate, off by default | blunt prune | bulk prune, no preview | ◐ |
 | Why did it die? (plain English) | ✅ | exit code (+ Gordon, account) | status + logs | status + logs |
@@ -155,6 +157,10 @@ your agent help. Keep OrbStack or Colima as your runtime — Plasma sits
 on top.</sub>
 
 ## Honesty box
+
+- **Podman / Colima / OrbStack are experimental (untested)** on real
+  machines as of v0.1.0. Socket paths are auto-detected; if yours
+  fails, `plasma doctor` output in an issue helps us fix it fast.
 
 - **Plasma is a dashboard, not a runtime.** It cannot shrink your Docker
   Desktop VM's RAM. If the VM itself is the problem, switch runtime

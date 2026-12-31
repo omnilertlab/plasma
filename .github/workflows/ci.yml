@@ -48,12 +48,17 @@ jobs:
       - name: Integration tests vs fake Docker
         run: bash tests/run-tests.sh ./plasma
 
-      - name: Smoke vs real Docker daemon (Linux runner)
+      - name: Real-daemon test (Linux runner, real Docker)
         if: runner.os == 'Linux'
         run: |
+          docker run -d --name plasma-ci-web -p 18080:80 nginx:alpine
+          docker run --name plasma-ci-oom -m 16m alpine sh -c 'dd if=/dev/zero of=/dev/null bs=1M count=64' || true
           ./plasma doctor
-          ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); print('real daemon containers:', len(d['containers']))"
+          ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); print('real daemon containers:', len(d['containers'])); assert len(d['containers'])>=1"
+          ./plasma ports
+          ./plasma why plasma-ci-oom || true
           ./plasma reclaim --dry-run
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | timeout 5 ./plasma mcp | head -c 500; echo
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
