@@ -1,200 +1,319 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PLASMA(1) — ~1MB container TUI + safe MCP server</title>
-<meta name="description" content="A container dashboard in a single ~1MB binary: exec, inspect, disk reclaim preview, OOM diagnostics, confirm-gated MCP server. No Electron, no account, no telemetry.">
-<meta property="og:title" content="PLASMA(1) — ~1MB container TUI + safe MCP server">
-<meta property="og:description" content="Your containers, in 1.08 MB. Docker/Podman dashboard + confirm-gated MCP server for your AI agent.">
+<title>Plasma — your containers in ~1 MB (TUI + safe MCP server)</title>
+<meta name="description" content="A container dashboard in a single ~1 MB binary: exec, inspect, disk-reclaim preview, OOM diagnostics, confirm-gated MCP server. No Electron, no account, no telemetry. Written in Blood.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://omnilertlab.github.io/plasma/">
+<meta property="og:title" content="Plasma — your containers in ~1 MB">
+<meta property="og:description" content="Docker/Podman TUI + confirm-gated MCP server for your AI agent. One binary, no Electron, no account, no telemetry.">
 <meta property="og:image" content="https://omnilertlab.github.io/plasma/og-card.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="PLASMA(1) — ~1MB container TUI + safe MCP server">
-<meta name="twitter:description" content="See what your containers cost, reclaim disk with an exact preview, and let your AI agent help over MCP. No Electron, no account, no telemetry.">
+<meta name="twitter:title" content="Plasma — your containers in ~1 MB">
+<meta name="twitter:description" content="See what your containers cost, reclaim disk with an exact preview, and let your AI agent help over MCP.">
 <meta name="twitter:image" content="https://omnilertlab.github.io/plasma/og-card.png">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
-<link rel="stylesheet" href="vendor/asciinema-player.css">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-:root{--paper:#F4F1EA;--ink:#0A0A0A;--red:#C8102E;--grey:#5A564C;--rule:#0A0A0A}
+@font-face{font-family:"Space Grotesk";src:url(fonts/space-grotesk-400.woff2)format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"Space Grotesk";src:url(fonts/space-grotesk-500.woff2)format("woff2");font-weight:500;font-display:swap}
+@font-face{font-family:"Space Grotesk";src:url(fonts/space-grotesk-700.woff2)format("woff2");font-weight:700;font-display:swap}
+:root{--paper:#F4F1EA;--ink:#111110;--red:#C8102E;--grey:#55524A;--tan:#CFC9B8;--tpaper:#EDE9DF;
+--sans:"Space Grotesk",-apple-system,"Helvetica Neue",Arial,sans-serif;
+--mono:"SF Mono",ui-monospace,"Cascadia Code",Menlo,Consolas,"Liberation Mono",monospace}
 *{box-sizing:border-box;margin:0;border-radius:0!important}
 html{scroll-behavior:smooth}
-body{background:var(--paper);color:var(--ink);
-font:15px/1.55 "SF Mono",ui-monospace,"Cascadia Code",Menlo,Consolas,"Liberation Mono",monospace;
--webkit-font-smoothing:antialiased}
-::selection{background:var(--ink);color:var(--paper)}
-a{color:var(--ink)}
+body{overflow-x:hidden;background:var(--paper);color:var(--ink);font:400 17px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+::selection{background:var(--red);color:var(--paper)}
+a{color:var(--ink);text-underline-offset:3px}
+a:hover{color:var(--red)}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
 .wrap{max-width:1280px;margin:0 auto;padding:0 28px}
-/* masthead: man-page spec bar */
-.mast{background:var(--ink);color:var(--paper);font-size:12px;letter-spacing:.08em;text-transform:uppercase}
-.mast .wrap{display:flex;justify-content:space-between;gap:16px;padding-top:9px;padding-bottom:9px;flex-wrap:wrap}
-.mast a{color:var(--paper);text-decoration:none;border-bottom:2px solid var(--red)}
-.mast b{font-weight:700}
-/* hero: asymmetric datasheet */
-.hero{display:grid;grid-template-columns:minmax(0,6fr) minmax(0,7fr);gap:48px;
-padding:56px 0 48px;border-bottom:3px solid var(--rule)}
-.brand{display:flex;align-items:center;gap:14px;font-size:20px;font-weight:700;letter-spacing:-.02em}
-.brand img{width:48px;height:48px;display:block}
-.brand small{font-size:11px;font-weight:400;color:var(--grey);letter-spacing:.1em;text-transform:uppercase;display:block}
-h1{font-size:clamp(44px,6.2vw,88px);line-height:.98;letter-spacing:-.085em;font-weight:700;
-text-transform:uppercase;margin:36px 0 26px}
-h1 .mb{box-shadow:inset 0 -.14em 0 var(--red)}
-.scope{font-size:16px;max-width:34em}
-.scope b{background:var(--ink);color:var(--paper);padding:0 5px;font-weight:700}
-.install{margin-top:34px;background:var(--ink);color:var(--paper);padding:18px 20px;
-display:flex;align-items:center;gap:16px;box-shadow:8px 8px 0 rgba(10,10,10,.18)}
-.install code{font:inherit;font-size:13px;flex:1;word-break:break-all;line-height:1.6}
+.mono{font-family:var(--mono)}
+/* reveal motion */
+.rv{opacity:0;transform:translateY(18px);transition:opacity .42s cubic-bezier(.22,1,.36,1),transform .42s cubic-bezier(.22,1,.36,1)}
+.rv.in{opacity:1;transform:none}
+@media(prefers-reduced-motion:reduce){.rv{opacity:1;transform:none;transition:none}html{scroll-behavior:auto}}
+/* masthead */
+.mast{background:var(--ink);color:var(--paper);font:500 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.mast .wrap{display:flex;justify-content:space-between;align-items:center;gap:16px;padding-top:11px;padding-bottom:11px;white-space:nowrap}
+.mast a{color:var(--paper);text-decoration:none;border-bottom:2px solid var(--red);padding-bottom:1px}
+.mast a:hover{color:#fff}
+.mast .dot{color:#E61938}
+h1,h3{text-wrap:balance}
+.scope,.lede,.row p,.honest li,figcaption{text-wrap:pretty}
+/* hero */
+.hero>*{min-width:0}
+.hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:56px;padding:64px 0 56px;border-bottom:3px solid var(--ink)}
+.brand{display:flex;align-items:center;gap:14px}
+.brand img{width:52px;height:52px;display:block}
+.brand .name{font-size:30px;font-weight:700;letter-spacing:-.03em;line-height:1}
+.brand .sub{font:500 11px/1.5 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--grey);display:block;margin-top:4px}
+.blood{display:inline-block;margin-top:26px;border:2px solid var(--red);color:var(--red);
+font:700 12px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;padding:7px 10px}
+h1{font-size:clamp(52px,5.6vw,84px);line-height:.98;letter-spacing:-.035em;font-weight:700;margin:22px 0 24px}
+h1 .mb{box-shadow:inset 0 -.13em 0 var(--red);white-space:nowrap}
+.scope{font-size:18.5px;line-height:1.62;max-width:30em;color:#26241F}
+.scope b{font-weight:700}
+.install{margin-top:32px;background:var(--ink);color:var(--tpaper);display:flex;align-items:stretch;
+box-shadow:8px 8px 0 rgba(17,17,16,.16)}
+.install code{font:13px/1.5 var(--mono);flex:1;min-width:0;padding:16px 18px;overflow-x:auto;white-space:nowrap;scrollbar-width:none;mask-image:linear-gradient(to right,#000 92%,transparent)}
 .install code::-webkit-scrollbar{display:none}
 .install .p{color:#9B968A}
-.copy{background:var(--paper);color:var(--ink);border:0;font:inherit;font-size:12px;font-weight:700;
-letter-spacing:.1em;text-transform:uppercase;padding:9px 14px;cursor:pointer;flex:none}
-.copy:active,.copy.done{background:var(--red);color:#fff}
-.cta{display:flex;gap:14px;margin-top:18px;flex-wrap:wrap}
-.btn{border:2px solid var(--ink);padding:11px 20px;text-decoration:none;font-weight:700;
-font-size:13px;letter-spacing:.08em;text-transform:uppercase;background:transparent}
-.btn:hover{background:var(--ink);color:var(--paper)}
-.btn.solid{background:var(--ink);color:var(--paper)}
-.btn.solid:hover{background:var(--red);border-color:var(--red)}
-.note{margin-top:16px;font-size:12.5px;color:var(--grey)}
-figure{margin:0}
-.frame{background:var(--ink);padding:10px;box-shadow:10px 10px 0 rgba(10,10,10,.16)}
-.frame img{display:block;width:100%;height:auto}
-figcaption{font-size:12px;color:var(--grey);margin-top:12px;line-height:1.6}
-figcaption b{color:var(--ink);letter-spacing:.08em}
+.copy{background:var(--paper);color:var(--ink);border:0;font:700 12px var(--sans);letter-spacing:.12em;
+text-transform:uppercase;padding:0 20px;cursor:pointer;flex:none;min-height:44px;transition:background .15s,color .15s}
+.copy:hover{background:#fff}
+.copy:active{transform:translateY(1px)}
+.copy.done{background:var(--red);color:#fff}
+.cta{display:flex;align-items:center;gap:22px;margin-top:22px;flex-wrap:wrap}
+.cta .sub{display:flex;gap:22px;flex-wrap:wrap}
+.btn{border:2px solid var(--ink);background:var(--ink);color:var(--paper);padding:13px 24px;text-decoration:none;
+font-weight:700;font-size:14px;letter-spacing:.08em;text-transform:uppercase;transition:background .15s,border-color .15s}
+.btn:hover{background:var(--red);border-color:var(--red);color:#fff}
+.btn:active{transform:translateY(1px)}
+.ghlink{font:500 13.5px var(--mono)}
+.note{margin-top:20px;font-size:14px;color:var(--grey);max-width:34em}
+figure{margin:0;align-self:start}
+.frame{background:var(--ink);padding:10px;box-shadow:12px 12px 0 rgba(17,17,16,.16)}
+.frame video{display:block;width:100%;height:auto;background:var(--ink)}
+.vnav{display:flex;gap:0;background:var(--ink);border-top:1px solid #333}
+.vnav button{flex:1;background:transparent;border:0;border-right:1px solid #333;color:#B9B2A0;font:700 11px var(--mono);letter-spacing:.06em;text-transform:uppercase;padding:11px 2px;cursor:pointer;min-height:44px}
+.vnav button:last-child{border-right:0;color:var(--paper)}
+.vnav button:hover{color:#fff}
+.vnav button.on{color:#fff;box-shadow:inset 0 -3px 0 var(--red)}
+figcaption{font-size:13.5px;color:var(--grey);margin-top:14px;line-height:1.6;max-width:56em}
+figcaption b{color:var(--ink);font-family:var(--mono);font-size:12px;letter-spacing:.08em}
 /* spec strip */
-.spec{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:3px solid var(--rule)}
-.spec div{padding:26px 24px 22px;border-left:1px solid var(--rule)}
+.spec{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:3px solid var(--ink)}
+.spec div{padding:28px 24px 24px;border-left:1px solid var(--ink)}
 .spec div:first-child{border-left:0;padding-left:0}
-.spec b{display:block;font-size:clamp(34px,4.4vw,58px);letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
-.spec span{display:block;margin-top:10px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--grey)}
-/* sections: man-page headings */
-section{padding:52px 0 8px}
-h2{font-size:15px;letter-spacing:.22em;text-transform:uppercase;font-weight:700;
-border-bottom:1px solid var(--rule);padding-bottom:10px;margin-bottom:26px;
-display:flex;justify-content:space-between;gap:16px}
-h2 i{font-style:normal;color:var(--grey);letter-spacing:.05em;text-transform:none;font-weight:400}
-.lede{max-width:46em;margin-bottom:24px}
-pre{background:var(--ink);color:#EDE9DF;padding:20px 22px;overflow-x:auto;
-font:inherit;font-size:13.5px;line-height:1.75}
+.spec b{display:block;font-size:clamp(36px,4vw,56px);letter-spacing:-.03em;line-height:1;font-weight:700;font-variant-numeric:tabular-nums}
+.spec b i{font-style:normal;color:var(--red)}
+.spec span{display:block;margin-top:10px;font:500 11px/1.6 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--grey)}
+/* sections */
+section{padding:60px 0 8px}
+h2{font:700 14px var(--mono);letter-spacing:.22em;text-transform:uppercase;
+border-bottom:1px solid var(--ink);padding-bottom:12px;margin-bottom:30px;
+display:flex;justify-content:space-between;gap:16px;align-items:baseline}
+h2 .no{color:var(--red);margin-right:14px}
+h2 i{font:400 14.5px var(--sans);letter-spacing:0;text-transform:none;color:var(--grey)}
+.lede{max-width:44em;margin-bottom:26px;font-size:17.5px}
+.lede code,.small code{font-family:var(--mono);font-size:.88em;background:#E7E2D4;padding:1px 5px}
+pre{background:var(--ink);color:var(--tpaper);padding:20px 96px 20px 22px;overflow-x:auto;font:13.5px/1.75 var(--mono)}
 pre .c{color:#8F8A7D}
+.tabpanel{position:relative}
+.pre-copy{position:absolute;top:10px;right:10px;background:var(--paper);color:var(--ink);border:0;font:700 11px var(--sans);letter-spacing:.12em;text-transform:uppercase;padding:8px 12px;cursor:pointer;min-height:36px}
+.pre-copy.done{background:var(--red);color:#fff}
 .tabs{display:flex;flex-wrap:wrap;border:2px solid var(--ink);border-bottom:0;width:fit-content;max-width:100%}
 .tabs button{background:transparent;border:0;border-right:1px solid var(--ink);color:var(--ink);
-font:inherit;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
-padding:10px 16px;cursor:pointer}
+font:700 12.5px var(--sans);letter-spacing:.08em;text-transform:uppercase;padding:12px 18px;cursor:pointer;min-height:44px}
 .tabs button:last-child{border-right:0}
-.tabs button[aria-selected=true]{background:var(--ink);color:var(--paper);
-box-shadow:inset 0 -3px 0 var(--red)}
+.tabs button:hover{background:#EAE5D8}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--paper);box-shadow:inset 0 -3px 0 var(--red)}
 .tabpanel{display:none}.tabpanel.on{display:block}
-.small{font-size:12.5px;color:var(--grey);margin-top:14px;max-width:52em}
-.small code{background:#E7E2D4;padding:0 4px;color:var(--ink)}
-/* live simulation */
-.sim{background:var(--ink);color:#EDE9DF;padding:20px 22px;font-size:13.5px;line-height:1.8;outline:none}
-.sim:focus{box-shadow:inset 0 0 0 2px var(--paper),8px 8px 0 rgba(10,10,10,.18)}
-.sim .hd{color:#8F8A7D}
-.sim .row{white-space:pre;overflow-x:auto;scrollbar-width:none}
-.sim .row::-webkit-scrollbar{display:none}
+.small{font-size:14px;color:var(--grey);margin-top:16px;max-width:54em}
+/* feature index — editorial rows, no cards */
+.index{border-top:1px solid var(--ink)}
+.row{display:grid;grid-template-columns:64px minmax(0,5fr) minmax(0,6fr) 72px;gap:28px;align-items:baseline;
+padding:26px 0;border-bottom:1px solid var(--tan)}
+.row .n{font:700 15px var(--mono);color:var(--red)}
+.row h3{font-size:clamp(24px,2.6vw,34px);font-weight:700;letter-spacing:-.025em;line-height:1.1}
+.row p{color:#33312B;max-width:36em}
+.row .mono,.lede code{white-space:nowrap}
+.key{justify-self:end;font:700 13px var(--mono);border:2px solid var(--ink);border-bottom-width:4px;padding:4px 10px;white-space:nowrap}
+.key.red{border-color:var(--red);color:var(--red)}
+/* simulation */
+.sim{background:var(--ink);color:var(--tpaper);padding:22px 24px;font:13.5px/1.85 var(--mono);outline:none;overflow-x:auto}
+.sim:focus{box-shadow:inset 0 0 0 2px var(--paper),8px 8px 0 rgba(17,17,16,.16)}
+.sim .hd{color:#8F8A7D;white-space:nowrap}
+.sim .srow{white-space:pre;min-width:max-content}
+.sim .out{display:none;background:#26241F;color:var(--tpaper);padding:10px 14px;margin-top:16px;white-space:normal}
+.sim .out.on{display:block}
+.sim .out b{color:#fff}
 .sim .sel{background:var(--paper);color:var(--ink);font-weight:700}
-.sim .denied{display:none;background:var(--red);color:#fff;font-weight:700;
-padding:8px 12px;margin-top:14px;letter-spacing:.04em}
-.sim .denied.on{display:block}
-.keys{margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--grey)}
-.keys button{font:inherit;font-weight:700;background:transparent;border:2px solid var(--ink);
-padding:7px 13px;cursor:pointer;color:var(--ink)}
+.cursor{display:inline-block;width:9px;height:1.05em;background:var(--red);vertical-align:text-bottom;animation:blink 1.1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.cursor{animation:none}}
+.sim .denied{display:none;background:var(--red);color:#fff;font-weight:700;padding:10px 14px;margin-top:16px;white-space:normal}
+.sim .denied.on{display:block;animation:shake .3s}
+@keyframes shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.keys{margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:14px;color:var(--grey)}
+.keys button{font:700 13px var(--mono);background:transparent;border:2px solid var(--ink);
+padding:10px 16px;cursor:pointer;color:var(--ink);min-height:44px}
 .keys button:hover{background:var(--ink);color:var(--paper)}
-kbd{border:1px solid var(--ink);border-bottom-width:3px;padding:0 6px;font:inherit;font-weight:700;color:var(--ink)}
-/* compare: monochrome, numbers do the work */
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-th,td{padding:13px 16px;text-align:left;border-bottom:1px solid #CFC9B8;vertical-align:top}
-thead th{border-bottom:3px solid var(--rule);font-size:12px;letter-spacing:.14em;text-transform:uppercase}
-tbody th{font-weight:400;color:var(--grey)}
-td.p{font-weight:700}
+.keys button:active{transform:translateY(1px)}
+kbd{border:1.5px solid var(--ink);border-bottom-width:3px;padding:0 7px;font:700 13px var(--mono);color:var(--ink)}
+/* compare */
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;min-width:640px}
+th,td{padding:14px 16px;text-align:left;border-bottom:1px solid var(--tan);vertical-align:top;font-size:15.5px}
+thead th{border-bottom:3px solid var(--ink);font:700 12px var(--mono);letter-spacing:.14em;text-transform:uppercase}
+tbody th{font-weight:500;color:var(--grey)}
+td.p{font-weight:700;background:rgba(17,17,16,.035)}
+thead th:nth-child(2){background:rgba(17,17,16,.035)}
+tbody th{width:38%}
 td .no{color:var(--grey)}
-/* honesty */
-.honest{border:3px solid var(--ink);padding:26px 28px;margin-bottom:8px}
-.honest li{margin:0 0 10px 18px}
+.bar{display:block;height:10px;background:var(--red);margin-top:7px}
+.bar.grey{background:#B9B2A0}
+/* honesty + cast */
+.honest{border:3px solid var(--ink);padding:28px 30px}
+.honest ul{padding-left:1.1em}
+.honest li{margin:0 0 12px;max-width:62em}
 .honest li:last-child{margin-bottom:0}
-.cast{border:2px solid var(--ink);padding:10px;background:#fff}
-.cast p{font-size:12px;color:var(--grey);margin:10px 4px 2px}
-footer{border-top:3px solid var(--rule);margin-top:56px;padding:22px 0 44px;
-display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;
-font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--grey)}
-footer a{color:var(--ink)}
+.cast{padding:10px;background:var(--ink);margin-top:24px;max-width:920px;box-shadow:8px 8px 0 rgba(17,17,16,.16)}
+#mcp-cast .ap-terminal{background:#111110!important;color:#EDE9DF}
+.cast p{font-size:13.5px;color:#B9B2A0;margin:12px 4px 2px}
+footer{border-top:3px solid var(--ink);margin-top:64px;padding:28px 0 48px}
+footer .big{font-size:clamp(56px,9vw,124px);font-weight:700;letter-spacing:-.04em;line-height:.95;color:transparent;
+-webkit-text-stroke:2px var(--ink)}
+footer .cols{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:24px;
+font:500 12px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--grey)}
+@media(max-width:640px){
+ table{min-width:0}
+ thead{display:none}
+ tbody tr{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--tan);padding:10px 0}
+ tbody th{grid-column:1/3;width:auto;border-bottom:0;padding:4px 8px;font:700 11px var(--mono);letter-spacing:.12em;text-transform:uppercase}
+ tbody td{border-bottom:0;padding:6px 8px;font-size:14px}
+ tbody td.p::before{content:"PLASMA";display:block;font:700 10px var(--mono);letter-spacing:.12em;color:var(--red);margin-bottom:3px}
+ tbody td:not(.p)::before{content:"LAZYDOCKER";display:block;font:700 10px var(--mono);letter-spacing:.12em;color:var(--grey);margin-bottom:3px}
+ .mast{font-size:11px;letter-spacing:.04em}
+ .mast .host{display:none}
+ .tabs{flex-wrap:nowrap;overflow-x:auto;width:100%;scrollbar-width:none}
+ .tabs::-webkit-scrollbar{display:none}
+ .tabs button{flex:1 0 auto;white-space:nowrap}
+}
 @media(max-width:900px){
- .hero{grid-template-columns:1fr;gap:36px;padding-top:40px}
- .spec{grid-template-columns:1fr 1fr}
- .spec div{padding:20px 16px}.spec div:nth-child(odd){border-left:0;padding-left:0}
- .spec div:nth-child(-n+2){border-bottom:1px solid var(--rule)}
  .wrap{padding:0 18px}
- th,td{padding:11px 10px;font-size:13px}
- .install{flex-direction:column;align-items:stretch}
- .install code{white-space:normal;word-break:break-all}
- h2{flex-direction:column;gap:4px}
+ .mast .mid{display:none}
+ .hero{grid-template-columns:1fr;gap:40px;padding:44px 0 44px}
+ h1{font-size:clamp(48px,13.5vw,64px)}
+ .spec{grid-template-columns:1fr 1fr}
+ .spec div{padding:20px 16px}
+ .spec div:nth-child(odd){border-left:0;padding-left:0}
+ .spec div:nth-child(-n+2){border-bottom:1px solid var(--ink)}
+ .row{grid-template-columns:36px minmax(0,1fr) auto;gap:10px 14px}
+ .row .key{grid-column:3;grid-row:1;align-self:center}
+ .row p{grid-column:2/4;grid-row:2}
+ h2{flex-direction:column;gap:5px}
+ section{padding-top:48px}
+ .honest{padding:22px 20px}
 }
 </style></head><body>
 
 <div class="mast"><div class="wrap">
-<span><b>PLASMA(1)</b> &nbsp;v0.3.0 &nbsp;·&nbsp; MIT &nbsp;·&nbsp; written in Blood</span>
-<span id="weight">BINARY: 1.08 MB</span>
-<span><a href="https://github.com/omnilertlab/plasma">github.com/omnilertlab/plasma</a></span>
+<span><b>PLASMA(1)</b> <span class="dot">·</span> v0.4.0 <span class="dot">·</span> MIT</span>
+<span class="mid" id="weight">BINARY: ~1 MB</span>
+<span><a href="https://github.com/omnilertlab/plasma"><span class="host">github.com/</span>omnilertlab/plasma</a></span>
 </div></div>
 
 <div class="wrap">
 <header class="hero">
- <div>
-  <div class="brand"><img src="logo.svg" alt="Plasma mark: Blood droplet holding a plasma orb">
-   <span>plasma<small>container tui + safe mcp server</small></span></div>
-  <h1>Your<br>containers.<br><span class="mb">1.08&nbsp;MB.</span></h1>
+ <div class="rv in">
+  <div class="brand"><img src="logo.svg" width="52" height="52" alt="Plasma mark: a Blood droplet holding a plasma orb">
+   <span><span class="name">plasma</span>
+   <span class="sub">Container TUI + safe MCP server</span></span></div>
+  <span class="blood">Written in Blood</span>
+  <h1>Your containers.<br><span class="mb">~1&nbsp;MB.</span></h1>
   <p class="scope">Plasma attaches to the <b>Docker or Podman daemon you already run</b> —
-  it is the dashboard, not a runtime — locally, or over ssh/tcp. Compose stacks,
-  exec shell, inspect, disk-reclaim preview,
-  plain-English OOM diagnostics, and a confirm-gated MCP server for your AI agent.
-  No Electron. No account. No telemetry.</p>
+  it is the dashboard, not a runtime — locally, or over ssh/tcp. See what every container and compose stack costs in RAM and disk,
+  reclaim gigabytes with an exact preview, find out why one died, and let your AI agent
+  help over MCP. No Electron. No account. No telemetry.</p>
   <div class="install">
    <code id="cmd"><span class="p">$</span> curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh</code>
    <button class="copy" id="copy" type="button">Copy</button>
   </div>
   <div class="cta">
-   <a class="btn solid" href="#install">Install</a>
-   <a class="btn" href="https://github.com/omnilertlab/plasma">Star on GitHub</a>
-   <a class="btn" href="#compare">vs lazydocker</a>
+   <a class="btn" href="https://github.com/omnilertlab/plasma">Star on GitHub →</a>
+   <span class="sub"><a class="ghlink" href="#install">All install methods ↓</a>
+   <a class="ghlink" href="#compare">vs lazydocker ↓</a></span>
   </div>
   <p class="note">Docker + Podman verified against real daemons in CI.
-  Colima / OrbStack auto-detected, experimental on real Macs. Linux + macOS, x86_64 + arm64.</p>
+  0.98–1.16 MB depending on platform. Colima / OrbStack auto-detected, experimental on real Macs. Linux + macOS, x86_64 + arm64.</p>
  </div>
- <figure>
-  <div class="frame"><img src="tui-demo.gif" width="1079" height="600"
-   alt="Plasma TUI recorded in a terminal: navigating containers, why-did-it-die, reclaim preview, inspect, log search, exec shell"></div>
+ <figure class="rv in">
+  <div class="frame">
+   <video id="preview" src="preview.mp4" poster="preview-poster.png" width="1280" height="620"
+    autoplay muted loop playsinline preload="metadata"
+    aria-label="Plasma TUI recorded in a terminal against a real Docker daemon: dashboard, why-did-it-die, reclaim preview, log search, exec shell"></video>
+   <div class="vnav" aria-label="Preview chapters">
+    <button type="button" data-t="0" class="on">01 Dash</button>
+    <button type="button" data-t="2.8">02 OOM</button>
+    <button type="button" data-t="5.2">03 Reclaim</button>
+    <button type="button" data-t="7.6">04 Logs</button>
+    <button type="button" data-t="10.0">05 Exec</button>
+    <button type="button" id="vtoggle" aria-label="Pause preview">Pause</button>
+   </div>
+  </div>
   <figcaption><b>FIG. 01 — THE ACTUAL BINARY.</b> Recorded 1 Jan 2027 in a PTY against a real
-  Docker daemon (29.4.2, CI): navigate, why-did-it-die on an OOM-killed container, reclaim
-  preview (nothing deleted), inspect, log search, exec into nginx, quit. This GIF is
-  211,193 bytes — a fifth of the binary it shows (blank opening frame trimmed, empty rows cropped). Interactive cast below.</figcaption>
+  Docker daemon (29.4.2, CI), chaptered: dashboard → why-did-it-die on an OOM-killed
+  container → reclaim preview (nothing deleted) → log search → exec into nginx.
+  This video is 1.2 MB, the <a href="preview.gif">GIF</a> 0.6 MB — both larger than a rounding error next to the binary. Also as a GIF; the raw session is
+  <a href="tui-demo.cast">tui-demo.cast</a> for <span class="mono">asciinema play</span>.</figcaption>
  </figure>
 </header>
 
-<div class="spec">
- <div><b>1.08 MB</b><span>single binary, linux x86_64</span></div>
- <div><b>~4 MB</b><span>idle RAM, TUI open, 20 containers</span></div>
- <div><b>~1.2 ms</b><span>cold start</span></div>
- <div><b>0</b><span>accounts · telemetry · electron</span></div>
+<div class="spec rv">
+ <div><b>~4<i>&nbsp;MB</i></b><span>Idle RAM, TUI open</span></div>
+ <div><b>304<i>&nbsp;ms</i></b><span>ps, 20 real containers</span></div>
+ <div><b>12<i>×</i></b><span>Smaller than lazydocker</span></div>
+ <div><b>0</b><span>Accounts · telemetry · Electron</span></div>
 </div>
 
-<section id="try">
- <h2>Try the keys <i>simulation — the real thing is FIG. 01 above</i></h2>
+<section id="does" class="rv">
+ <h2><span><span class="no">01</span>What it does</span><i>six keys cover most of it</i></h2>
+ <div class="index">
+  <div class="row rv"><span class="n">01</span><h3>Why did it die?</h3>
+   <p>Exit code, OOMKilled, restart count and last log lines, translated: 137 is the
+   kernel's out-of-memory killer, 127 is command-not-found. No log archaeology.</p>
+   <span class="key">w</span></div>
+  <div class="row rv"><span class="n">02</span><h3>Reclaim, previewed</h3>
+   <p><span class="mono">plasma reclaim --dry-run</span> lists the exact items and bytes that
+   would go — stopped containers, unused images, build cache. Volumes are separate,
+   off by default, and need a typed <span class="mono">DELETE VOLUMES</span>.</p>
+   <span class="key">R</span></div>
+  <div class="row rv"><span class="n">03</span><h3>Exec shell</h3>
+   <p>Raw terminal inside any container, bash if the image has it, else sh. Resize
+   follows, exit code passes through, <span class="mono">exit</span> returns you to the dashboard.</p>
+   <span class="key">e</span></div>
+  <div class="row rv"><span class="n">04</span><h3>Inspect + log search</h3>
+   <p>Env, mounts, health, limits, ports and restart policy on one screen; live log
+   filter as you type, or <span class="mono">plasma logs --grep error web</span> in scripts.</p>
+   <span class="key">i · /</span></div>
+  <div class="row rv"><span class="n">05</span><h3>Cost + port map</h3>
+   <p>Containers ranked by live RAM with CPU, disk and a RAM bar; images and volumes
+   by size; compose projects grouped; every host→container port in one list.</p>
+   <span class="key">p</span></div>
+  <div class="row rv"><span class="n">06</span><h3>MCP, confirm-gated</h3>
+   <p>Your agent reads freely — list, inspect, diagnose, preview. Writes need a real
+   JSON <span class="mono">true</span>. Volumes and exec are never exposed over MCP.</p>
+   <span class="key red">mcp</span></div>
+ </div>
+</section>
+
+<section id="try" class="rv">
+ <h2><span><span class="no">02</span>Try the keys</span><i>a simulation — the real thing is FIG. 01</i></h2>
  <div class="sim" id="sim" tabindex="0" role="application"
-  aria-label="Simulated Plasma container list. Press j and k to move, x to simulate an AI agent trying to delete a container over MCP.">
+  aria-label="Simulated Plasma container list. Press j and k to move, w for why it died, R for reclaim preview, x to simulate an AI agent trying to delete a container over MCP.">
   <div class="hd">plasma — 4 containers · RAM 612 MB · reclaimable 6.4 GB</div>
   <div id="rows"></div>
-  <div class="denied" id="denied">✕ DENIED BY MCP POLICY — agent asked to remove prod-postgres without confirm:true. Nothing was deleted. Volumes and exec are never exposed over MCP.</div>
+  <div class="hd"><span class="cursor" aria-hidden="true"></span> live — q quits</div>
+  <div class="out" id="simout" aria-live="polite"></div>
+  <div class="denied" id="denied" aria-live="polite">× DENIED BY MCP POLICY — agent asked to remove prod-postgres without confirm:true. Nothing was deleted. Volumes and exec are never exposed over MCP.</div>
  </div>
  <div class="keys">
-  <span><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>x</kbd> rogue agent tries <code>remove prod-postgres</code> via MCP</span>
+  <span><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>w</kbd> why · <kbd>R</kbd> reclaim · <kbd>x</kbd> rogue agent via MCP</span>
   <button type="button" data-k="j">j ↓</button>
   <button type="button" data-k="k">k ↑</button>
+  <button type="button" data-k="w">w — why?</button>
+  <button type="button" data-k="R">R — dry-run</button>
   <button type="button" data-k="x">x — agent attack</button>
  </div>
 </section>
 
-<section id="install">
- <h2>Install <i>one file on your PATH</i></h2>
+<section id="install" class="rv">
+ <h2><span><span class="no">03</span>Install</span><i>one file on your PATH</i></h2>
  <div class="tabs" role="tablist" aria-label="Install method">
   <button role="tab" aria-selected="true" data-tab="t-curl">curl</button>
   <button role="tab" aria-selected="false" data-tab="t-brew">Homebrew</button>
@@ -202,24 +321,24 @@ footer a{color:var(--ink)}
   <button role="tab" aria-selected="false" data-tab="t-nix">Nix</button>
   <button role="tab" aria-selected="false" data-tab="t-source">Source</button>
  </div>
- <div class="tabpanel on" id="t-curl"><pre><span class="c"># one binary, checksum-verified by the installer</span>
+ <div class="tabpanel on" id="t-curl" role="tabpanel"><pre><span class="c"># one binary, checksum-verified by the installer</span>
 curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh
 plasma doctor            <span class="c"># finds your runtime socket</span>
 plasma                   <span class="c"># keyboard-first dashboard (e = exec shell)</span>
 plasma reclaim --dry-run <span class="c"># exact preview, deletes nothing</span></pre></div>
- <div class="tabpanel" id="t-brew"><pre>brew install omnilertlab/tap/plasma
+ <div class="tabpanel" id="t-brew" role="tabpanel"><pre>brew install omnilertlab/tap/plasma
 plasma doctor
 plasma</pre></div>
- <div class="tabpanel" id="t-docker"><pre><span class="c"># trial without installing — FROM scratch image, one static binary.
+ <div class="tabpanel" id="t-docker" role="tabpanel"><pre><span class="c"># trial without installing — FROM scratch image, one static binary.
 # Socket access is root-equivalent and :ro does NOT make the API
 # read-only: read SECURITY.md first (socket-proxy = real read-only).</span>
 docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
   ghcr.io/omnilertlab/plasma doctor
 docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
   ghcr.io/omnilertlab/plasma          <span class="c"># the TUI</span></pre></div>
- <div class="tabpanel" id="t-nix"><pre>nix run github:omnilertlab/plasma -- doctor
+ <div class="tabpanel" id="t-nix" role="tabpanel"><pre>nix run github:omnilertlab/plasma -- doctor
 nix profile install github:omnilertlab/plasma</pre></div>
- <div class="tabpanel" id="t-source"><pre><span class="c"># Blood 0.0.29, pinned — or just: docker build -t plasma .</span>
+ <div class="tabpanel" id="t-source" role="tabpanel"><pre><span class="c"># Blood 0.0.29, pinned — or just: docker build -t plasma .</span>
 curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.29
 git clone https://github.com/omnilertlab/plasma &amp;&amp; cd plasma
 blood build --release --opt=z --lto=full -o plasma</pre></div>
@@ -228,44 +347,44 @@ blood build --release --opt=z --lto=full -o plasma</pre></div>
  (macOS builds are ad-hoc signed, not notarized — no Apple Developer ID yet.)</p>
 </section>
 
-<section id="mcp">
- <h2>MCP for AI agents <i>reads free, writes confirm-gated</i></h2>
+<section id="mcp" class="rv">
+ <h2><span><span class="no">04</span>MCP for AI agents</span><i>reads free, writes confirm-gated</i></h2>
  <p class="lede">Your agent can list containers and compose stacks, inspect, diagnose and preview reclaim. Writes need a real
  JSON <code>true</code> — <code>"true"</code> and <code>1</code> are refused. Volumes are never
  deleted and exec is never exposed via MCP. Then ask it: <i>“Why is my disk full, and what can
- I safely reclaim?”</i> — it answers with exact gigabytes. Why not just Bash + docker CLI?
- <a href="https://github.com/omnilertlab/plasma/blob/main/docs/MCP-VS-BASH.md">Honest comparison</a>.</p>
+ I safely reclaim?”</i> — it answers with exact gigabytes. Why not just Bash + docker CLI? <a href="https://github.com/omnilertlab/plasma/blob/main/docs/MCP-VS-BASH.md">Honest comparison</a>.</p>
  <div class="tabs" role="tablist" aria-label="MCP client">
   <button role="tab" aria-selected="true" data-tab="m-code">Claude Code</button>
   <button role="tab" aria-selected="false" data-tab="m-desktop">Claude Desktop</button>
   <button role="tab" aria-selected="false" data-tab="m-cursor">Cursor</button>
   <button role="tab" aria-selected="false" data-tab="m-docker">Via Docker</button>
  </div>
- <div class="tabpanel on" id="m-code"><pre>claude mcp add plasma -- plasma mcp</pre></div>
- <div class="tabpanel" id="m-desktop"><pre><span class="c"># claude_desktop_config.json</span>
+ <div class="tabpanel on" id="m-code" role="tabpanel"><pre>claude mcp add plasma -- plasma mcp</pre></div>
+ <div class="tabpanel" id="m-desktop" role="tabpanel"><pre><span class="c"># claude_desktop_config.json</span>
 { "mcpServers": { "plasma": { "command": "plasma", "args": ["mcp"] } } }</pre></div>
- <div class="tabpanel" id="m-cursor"><pre><span class="c"># .cursor/mcp.json</span>
+ <div class="tabpanel" id="m-cursor" role="tabpanel"><pre><span class="c"># .cursor/mcp.json</span>
 { "mcpServers": { "plasma": { "command": "plasma", "args": ["mcp"] } } }</pre></div>
- <div class="tabpanel" id="m-docker"><pre>{ "mcpServers": { "plasma": {
+ <div class="tabpanel" id="m-docker" role="tabpanel"><pre>{ "mcpServers": { "plasma": {
   "command": "docker",
   "args": ["run", "--rm", "-i",
            "-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
            "ghcr.io/omnilertlab/plasma", "mcp"] } } }</pre></div>
- <div class="cast" style="margin-top:22px"><div id="mcp-cast"></div>
+ <div class="cast"><div id="mcp-cast"></div>
  <p>FIG. 02 — real MCP stdio session against a real Docker daemon in CI: reclaim preview,
  an unconfirmed execute refused, a stop refused then approved. Long payloads truncated
- for legibility, marked in the recording. The TUI cast is
- <a href="tui-demo.cast">tui-demo.cast</a> — play it with <code>asciinema play</code>.</p></div>
+ for legibility, marked in the recording.</p></div>
 </section>
 
-<section id="compare">
- <h2>Plasma vs lazydocker <i>measured by us, method published</i></h2>
- <table>
+<section id="compare" class="rv">
+ <h2><span><span class="no">05</span>Plasma vs lazydocker</span><i>measured by us, method published</i></h2>
+ <div class="tablewrap"><table>
   <thead><tr><th></th><th>Plasma</th><th>lazydocker v0.25.2</th></tr></thead>
   <tbody>
-  <tr><th>Binary size</th><td class="p">1.08 MB</td><td>12.85 MB</td></tr>
-  <tr><th>Idle RAM (TUI)</th><td class="p">~4 MB</td><td>~18–20 MB</td></tr>
-  <tr><th>Cold start</th><td class="p">~1.2 ms</td><td>41–46 ms</td></tr>
+  <tr><th>Binary size</th>
+   <td class="p">1.08 MB<span class="bar" style="width:8%"></span></td>
+   <td>12.85 MB<span class="bar grey" style="width:100%"></span></td></tr>
+  <tr><th>Idle RAM (TUI)</th><td class="p">~4 MB<span class="bar" style="width:21%"></span></td><td>~18–20 MB<span class="bar grey" style="width:100%"></span></td></tr>
+  <tr><th>Cold start</th><td class="p">~1.2 ms<span class="bar" style="width:3%"></span></td><td>41–46 ms<span class="bar grey" style="width:100%"></span></td></tr>
   <tr><th>Exec shell / inspect / log search</th><td class="p">yes</td><td>yes</td></tr>
   <tr><th>Disk reclaim, exact dry-run preview</th><td class="p">yes, volumes separate</td><td>bulk prune, no preview</td></tr>
   <tr><th>Why did it die? (plain English)</th><td class="p">yes</td><td>status + logs</td></tr>
@@ -276,46 +395,129 @@ blood build --release --opt=z --lto=full -o plasma</pre></div>
   <tr><th>Remote host (ssh/tcp)</th><td class="p">yes — ssh encrypted, tcp plain (warned)</td><td><span class="no">local socket</span></td></tr>
   <tr><th>Image layers, mouse UI</th><td><span class="no">not yet</span></td><td class="p">yes — lazydocker does more</td></tr>
   </tbody>
- </table>
+ </table></div>
  <p class="small">Fixture + real-daemon (20 containers, 60 s) methods and full numbers in
  <a href="https://github.com/omnilertlab/plasma/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md</a>.
  If you want lazydocker's feature set, use lazydocker — ~18–20 MB RAM is fine on most machines.
  Plasma is for seeing what containers cost, reclaiming disk safely, and letting your agent help.</p>
 </section>
 
-<section id="honesty">
- <h2>Honesty box <i>read before you star</i></h2>
+<section id="honesty" class="rv">
+ <h2><span><span class="no">06</span>Honesty box</span><i>read before you star</i></h2>
  <div class="honest"><ul>
-  <li><b>Plasma is new (v0.3) and Blood is early pre-alpha</b> (pinned 0.0.29). Expect bugs — please file them.</li>
+  <li><b>Plasma is new (v0.4) and Blood is early pre-alpha</b> (pinned 0.0.29). Expect bugs — please file them.</li>
   <li><b>Not a runtime.</b> It cannot shrink your Docker Desktop VM's RAM. Keep OrbStack / Colima / Podman; Plasma sits on top.</li>
-  <li><b>Colima / OrbStack are experimental</b> on real Macs — socket paths auto-detected, CI-tested with fake HOME; a <code>plasma doctor</code> dump in an issue fixes it fast.</li>
-  <li><b>Local socket only.</b> No TLS, no remote hosts, no phone-home. What Plasma does with your socket is spelled out in
+  <li><b>Colima / OrbStack are experimental</b> on real Macs — socket paths auto-detected, CI-tested with fake HOME; a <code class="mono">plasma doctor</code> dump in an issue fixes it fast.</li>
+  <li><b>Local socket, ssh, or plain tcp.</b> ssh is encrypted via your own ssh config; tcp has no TLS (trusted LAN only, doctor warns). No phone-home either way. What Plasma does with your socket is spelled out in
   <a href="https://github.com/omnilertlab/plasma/blob/main/SECURITY.md">SECURITY.md</a> — socket access is root-equivalent, whoever holds it.</li>
-  <li><b>Nothing deletes without a preview.</b> Volumes are off by default and need a typed <code>DELETE VOLUMES</code>.</li>
+  <li><b>Nothing deletes without a preview.</b> Volumes are off by default and need a typed <code class="mono">DELETE VOLUMES</code>.</li>
  </ul></div>
+ <div class="cta" style="margin-top:30px">
+  <span style="font-size:19px;font-weight:700;letter-spacing:-.02em">Read the caveats and still want it?</span>
+  <a class="btn" href="https://github.com/omnilertlab/plasma">Star omnilertlab/plasma →</a>
+  <a class="ghlink" href="#install">Install ↓</a>
+ </div>
 </section>
 
 <footer>
- <span>Plasma by OmniLertLab · MIT · no account, no telemetry</span>
- <span><a href="https://github.com/omnilertlab/plasma">GitHub</a> ·
- <a href="https://github.com/omnilertlab/plasma/releases">Releases</a> ·
- <a href="https://github.com/omnilertlab/plasma/blob/main/SECURITY.md">Security</a></span>
+ <div class="big" aria-hidden="true">plasma</div>
+ <div class="cols">
+  <span>Plasma by OmniLertLab · MIT · no account, no telemetry</span>
+  <span><a href="https://github.com/omnilertlab/plasma">GitHub</a> ·
+  <a href="https://github.com/omnilertlab/plasma/releases">Releases</a> ·
+  <a href="https://github.com/omnilertlab/plasma/blob/main/SECURITY.md">Security</a> ·
+  <a href="https://github.com/omnilertlab/plasma/blob/main/DESIGN.md">Design system</a></span>
+ </div>
 </footer>
 </div>
 
-<script src="vendor/asciinema-player.min.js"></script>
 <script>
+/* scroll reveals */
+var io=('IntersectionObserver' in window)?new IntersectionObserver(function(es){
+  es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}});
+},{threshold:0,rootMargin:'0px 0px -5% 0px'}):null;
+document.querySelectorAll('.index .row').forEach(function(el,i){el.style.transitionDelay=(i*60)+'ms';});
+document.querySelectorAll('.rv:not(.in)').forEach(function(el){
+  if(io)io.observe(el);else el.classList.add('in');
+});
+if(location.hash){var t=document.querySelector(location.hash);if(t)t.classList.add('in');}
+setTimeout(function(){document.querySelectorAll('.rv').forEach(function(el){var r=el.getBoundingClientRect();if(r.top<innerHeight)el.classList.add('in');});},2500);
+/* preview video: respect reduced motion, pause off-screen */
+var vid=document.getElementById('preview');
+if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+  vid.removeAttribute('autoplay');vid.pause();vid.setAttribute('controls','');
+}else if('IntersectionObserver' in window){
+  new IntersectionObserver(function(es){
+    es.forEach(function(e){if(e.isIntersecting){if(!userPaused&&typeof userPaused!=='undefined')vid.play().catch(function(){});}else vid.pause();});
+  },{threshold:.15}).observe(vid);
+}
+var vtoggle=document.getElementById('vtoggle'),userPaused=false;
+function syncToggle(){vtoggle.textContent=vid.paused?'Play':'Pause';
+  vtoggle.setAttribute('aria-label',(vid.paused?'Play':'Pause')+' preview');}
+function toggleVid(){
+  if(vid.paused){userPaused=false;vid.play().catch(function(){});}
+  else{userPaused=true;vid.pause();}
+  syncToggle();}
+vtoggle.addEventListener('click',toggleVid);
+vid.addEventListener('click',toggleVid);
+document.querySelectorAll('.vnav button[data-t]').forEach(function(b){
+  b.addEventListener('click',function(){
+    vid.currentTime=parseFloat(b.dataset.t);userPaused=true;vid.pause();syncToggle();});
+});
+vid.addEventListener('timeupdate',function(){
+  var starts=[0,2.8,5.2,7.6,10.0],idx=-1;
+  starts.forEach(function(t,i){if(vid.currentTime>=t&&vid.currentTime<12)idx=i;});
+  document.querySelectorAll('.vnav button[data-t]').forEach(function(b,i){
+    b.classList.toggle('on',i===idx);});
+  syncToggle();
+});
+/* tabs */
 document.querySelectorAll('.tabs').forEach(function(tabs){
-  tabs.querySelectorAll('button').forEach(function(btn){
-    btn.addEventListener('click',function(){
-      tabs.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-selected','false')});
-      btn.setAttribute('aria-selected','true');
-      var panel=document.getElementById(btn.dataset.tab);
-      panel.parentElement.querySelectorAll('.tabpanel').forEach(function(p){p.classList.remove('on')});
-      panel.classList.add('on');
+  var btns=Array.prototype.slice.call(tabs.querySelectorAll('button'));
+  function select(btn,focus){
+    btns.forEach(function(b){b.setAttribute('aria-selected','false');b.tabIndex=-1;});
+    btn.setAttribute('aria-selected','true');btn.tabIndex=0;
+    btn.setAttribute('aria-controls',btn.dataset.tab);
+    var panel=document.getElementById(btn.dataset.tab);
+    panel.parentElement.querySelectorAll('.tabpanel').forEach(function(p){p.classList.remove('on')});
+    panel.classList.add('on');
+    if(focus)btn.focus();
+  }
+  btns.forEach(function(btn,i){
+    btn.tabIndex=btn.getAttribute('aria-selected')==='true'?0:-1;
+    btn.setAttribute('aria-controls',btn.dataset.tab);
+    btn.addEventListener('click',function(){select(btn,false);});
+    btn.addEventListener('keydown',function(e){
+      var n=null;
+      if(e.key==='ArrowRight')n=btns[(i+1)%btns.length];
+      else if(e.key==='ArrowLeft')n=btns[(i-1+btns.length)%btns.length];
+      else if(e.key==='Home')n=btns[0];
+      else if(e.key==='End')n=btns[btns.length-1];
+      if(n){e.preventDefault();select(n,true);}
     });
   });
 });
+/* copy buttons on every code panel */
+document.querySelectorAll('.tabpanel pre').forEach(function(pre){
+  var b=document.createElement('button');
+  b.type='button';b.className='pre-copy';b.textContent='Copy';
+  b.setAttribute('aria-label','Copy code');
+  b.addEventListener('click',function(){
+    var text=pre.textContent.replace(/^#.*\n/gm,'').trim();
+    function done(){b.textContent='Copied';b.classList.add('done');
+      setTimeout(function(){b.textContent='Copy';b.classList.remove('done')},1800);}
+    function fail(){b.textContent='Copy failed';setTimeout(function(){b.textContent='Copy';},1800);}
+    if(navigator.clipboard&&navigator.clipboard.writeText)
+      navigator.clipboard.writeText(text).then(done,function(){
+        var t=document.createElement('textarea');t.value=text;
+        document.body.appendChild(t);t.select();
+        var ok=false;try{ok=document.execCommand('copy');}catch(e){}
+        document.body.removeChild(t);if(ok)done();else fail();});
+    else fail();
+  });
+  pre.parentElement.appendChild(b);
+});
+/* copy install command */
 var copyBtn=document.getElementById('copy');
 copyBtn.addEventListener('click',function(){
   var text='curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh';
@@ -330,38 +532,74 @@ copyBtn.addEventListener('click',function(){
 });
 /* page weight, printed like a datasheet */
 try{var kb=(new Blob([document.documentElement.outerHTML]).size/1024).toFixed(1);
-  document.getElementById('weight').textContent='PAGE: '+kb+' KB HTML · BINARY: 1.08 MB';}catch(e){}
+  document.getElementById('weight').textContent=kb+' KB HTML · 30 KB FONTS · 1.2 MB VIDEO · 0 TRACKERS';}catch(e){}
 /* labelled keyboard simulation */
 var data=[
  ['web','nginx:1.27','running','41 MB','0.4%'],
  ['prod-postgres','postgres:16','running','388 MB','2.1%'],
  ['worker-old','app:build-118','exited 137 · OOMKilled','—','—'],
  ['redis','redis:7','running','18 MB','0.1%']];
-var sel=0,rowsEl=document.getElementById('rows'),denied=document.getElementById('denied');
+var sel=0,rowsEl=document.getElementById('rows'),denied=document.getElementById('denied'),simout=document.getElementById('simout');
 function pad(s,n){s=String(s);while(s.length<n)s+=' ';return s}
 function render(){
   rowsEl.innerHTML=data.map(function(r,i){
     var line=(i===sel?'▸ ':'  ')+pad(r[0],16)+pad(r[1],18)+pad(r[2],24)+pad(r[3],9)+r[4];
-    return '<div class="row'+(i===sel?' sel':'')+'">'+line.replace(/</g,'&lt;')+'</div>';
+    return '<div class="srow'+(i===sel?' sel':'')+'">'+line.replace(/</g,'&lt;')+'</div>';
   }).join('');
 }
 function act(k){
   if(k==='j')sel=Math.min(data.length-1,sel+1);
   else if(k==='k')sel=Math.max(0,sel-1);
-  else if(k==='x'){denied.classList.add('on');return;}
+  else if(k==='x'){simout.classList.remove('on');
+    denied.classList.remove('on');void denied.offsetWidth;denied.classList.add('on');return;}
+  else if(k==='w'){denied.classList.remove('on');
+    var r=data[sel];
+    simout.innerHTML=(r[0]==='worker-old')
+      ?'<b>why did worker-old die?</b> exit 137 · OOMKilled=true — the kernel\'s '
+       +'out-of-memory killer stopped it. It asked for more RAM than its limit allowed.'
+      :'<b>'+r[0]+' is alive.</b> '+r[2]+', RAM '+r[3]+', CPU '+r[4]+'. '
+       +'Select worker-old and press w for a death certificate.';
+    simout.classList.add('on');return;}
+  else if(k==='q'){denied.classList.remove('on');
+    simout.innerHTML='<b>q quits the real TUI.</b> This simulation stays — '
+      +'install Plasma and q will mean it.';
+    simout.classList.add('on');return;}
+  else if(k==='R'){denied.classList.remove('on');
+    simout.innerHTML='<b>reclaim preview — nothing deleted.</b> 6.4 GB total: unused images '
+      +'5.9 GB, stopped containers 412 MB, build cache 88 MB. Volumes excluded.';
+    simout.classList.add('on');return;}
   else return;
-  denied.classList.remove('on');render();
+  denied.classList.remove('on');simout.classList.remove('on');render();
 }
 render();
 document.getElementById('sim').addEventListener('keydown',function(e){
-  if('jkx'.indexOf(e.key)>-1){e.preventDefault();act(e.key);}
+  if(['j','k','x','w','R','q'].indexOf(e.key)>-1){e.preventDefault();act(e.key);}
 });
 document.querySelectorAll('.keys button').forEach(function(b){
   b.addEventListener('click',function(){act(b.dataset.k);document.getElementById('sim').focus();});
 });
-if(window.AsciinemaPlayer){
-  AsciinemaPlayer.create('mcp-demo.cast',document.getElementById('mcp-cast'),
-    {cols:104,rows:24,autoPlay:false,preload:true,theme:'asciinema'});
-}
+/* FIG. 02 player loads only when scrolled near — 248 KB vendor JS/CSS
+   stays off the critical path and out of the masthead weight claim. */
+(function(){
+  var target=document.getElementById('mcp-cast'),loaded=false;
+  function load(){
+    if(loaded)return;loaded=true;
+    var css=document.createElement('link');
+    css.rel='stylesheet';css.href='vendor/asciinema-player.css';
+    document.head.appendChild(css);
+    var js=document.createElement('script');
+    js.src='vendor/asciinema-player.min.js';
+    js.onload=function(){
+      if(window.AsciinemaPlayer)AsciinemaPlayer.create('mcp-demo.cast',target,
+        {cols:104,rows:18,autoPlay:false,preload:true,theme:'asciinema',fit:'width',poster:'npt:0:08'});
+    };
+    document.body.appendChild(js);
+  }
+  if('IntersectionObserver' in window){
+    new IntersectionObserver(function(es,obs){
+      es.forEach(function(e){if(e.isIntersecting){load();obs.disconnect();}});
+    },{rootMargin:'300px'}).observe(target);
+  }else load();
+})();
 </script>
 </body></html>
