@@ -2,10 +2,11 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Plasma — sub-1MB container TUI + safe MCP server</title>
-<meta name="description" content="A container dashboard in a single 0.91 MB binary.">
+<meta name="description" content="A container dashboard in a single sub-1MB binary: exec, inspect, disk reclaim preview, OOM diagnostics, safe MCP server.">
 <meta property="og:title" content="Plasma — sub-1MB container TUI + safe MCP server">
 <meta property="og:image" content="og-card.png">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="stylesheet" href="vendor/asciinema-player.css">
 <style>
 :root{--navy:#0A1128;--panel:#0E1730;--line:#1E2A4A;--ink:#F8FAFC;--mut:#94A3B8;--cyan:#22D3EE;--violet:#A78BFA}
 *{box-sizing:border-box;margin:0}body{background:var(--navy);color:var(--ink);
@@ -41,6 +42,14 @@ th,td{padding:16px 20px;text-align:left;border-bottom:1px solid var(--line)}
 th{color:var(--mut);font-weight:600}td:first-child{font-weight:600}
 .yes{color:#34D399}.no{color:#64748B}
 footer{border-top:1px solid var(--line);padding:32px 0 48px;color:var(--mut);display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:0}
+.tabs button{background:var(--panel);color:var(--mut);border:1px solid var(--line);border-bottom:none;
+padding:10px 18px;border-radius:12px 12px 0 0;font:600 15px inherit;cursor:pointer}
+.tabs button[aria-selected=true]{color:var(--ink);background:#070D1F}
+.tabpanel{display:none}.tabpanel.on{display:block}
+.tabpanel pre{border-radius:0 14px 14px 14px}
+.cast{margin:18px 0;background:#070D1F;border:1px solid var(--line);border-radius:14px;padding:10px}
+.cast p{color:var(--mut);font-size:14px;margin:8px 6px 2px}
 @media(max-width:640px){.stats{grid-template-columns:1fr}nav a{margin-left:16px}th,td{padding:12px}}
 </style></head><body><div class="wrap">
 <header>
@@ -49,43 +58,143 @@ footer{border-top:1px solid var(--line);padding:32px 0 48px;color:var(--mut);dis
 </header>
 
 <div class="hero">
-  <h1>Your containers,<br><span class="grad">in 0.91 MB.</span></h1>
-  <p class="sub">Plasma is a container dashboard in a single 0.91 MB binary.
-  No Electron, no account, no telemetry. Works with the Docker or Podman you already run (both verified in CI; Colima/OrbStack experimental) — Plasma is the dashboard, not a runtime.</p>
+  <h1>Your containers,<br><span class="grad">in under 1 MB.</span></h1>
+  <p class="sub">Plasma is a container dashboard in a single sub-1MB binary:
+  exec shell, inspect, disk-reclaim preview, plain-English OOM diagnostics,
+  and a confirm-gated MCP server for your AI agent. No Electron, no account,
+  no telemetry. Works with the Docker or Podman you already run (both verified
+  in CI; Colima/OrbStack experimental) — Plasma is the dashboard, not a runtime.</p>
   <div class="cta">
     <a class="btn btn-p" href="#install">Install Plasma</a>
     <a class="btn btn-s" href="https://github.com/omnilertlab/plasma">★ Star on GitHub</a>
   </div>
   <div class="demo"><div class="bar"><i></i><i></i><i></i></div>
-    <img src="demo.gif" alt="Plasma demo recorded against a real Docker daemon with real nginx/redis containers: doctor, cost view, reclaim preview, why-did-it-die, ports" style="width:100%;border-radius:12px;display:block">
+    <div id="tui-cast"></div>
+    <p style="color:var(--mut);font-size:14px;margin-top:10px">Interactive recording: real TUI in a PTY against a real Docker daemon in CI —
+    navigate, why-did-it-die, reclaim preview, inspect, log search, exec shell, back.
+    Press play; scrub freely.</p>
   </div>
 </div>
 
 <div class="stats">
-  <div class="stat"><b>0.91 MB</b><span>single binary</span></div>
-  <div class="stat"><b>~3.0 MB</b><span>idle memory</span></div>
+  <div class="stat"><b>&lt;1 MB</b><span>single binary</span></div>
+  <div class="stat"><b>~3 MB</b><span>idle memory</span></div>
   <div class="stat"><b>~1.2 ms</b><span>cold start</span></div>
 </div>
 
 <section id="install"><h2>Install</h2>
-<pre><span class="c"># one binary, no dependencies</span>
+<div class="tabs" role="tablist" aria-label="Install method">
+  <button role="tab" aria-selected="true" data-tab="t-curl">curl</button>
+  <button role="tab" aria-selected="false" data-tab="t-brew">Homebrew</button>
+  <button role="tab" aria-selected="false" data-tab="t-docker">Docker (no install)</button>
+  <button role="tab" aria-selected="false" data-tab="t-nix">Nix</button>
+  <button role="tab" aria-selected="false" data-tab="t-source">Build from source</button>
+</div>
+<div class="tabpanel on" id="t-curl"><pre><span class="c"># one binary, checksum-verified by the installer</span>
 curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh
 plasma doctor   <span class="c"># finds your runtime socket</span>
-plasma          <span class="c"># keyboard-first dashboard</span>
-plasma reclaim --dry-run   <span class="c"># exact preview, deletes nothing</span></pre>
+plasma          <span class="c"># keyboard-first dashboard (e = exec shell)</span>
+plasma reclaim --dry-run   <span class="c"># exact preview, deletes nothing</span></pre></div>
+<div class="tabpanel" id="t-brew"><pre>brew install omnilertlab/tap/plasma
+plasma doctor
+plasma</pre></div>
+<div class="tabpanel" id="t-docker"><pre><span class="c"># trial without installing — FROM scratch image, one static binary.
+# Socket access is root-equivalent: read SECURITY.md first.</span>
+docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  ghcr.io/omnilertlab/plasma doctor
+docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  ghcr.io/omnilertlab/plasma          <span class="c"># the TUI</span></pre></div>
+<div class="tabpanel" id="t-nix"><pre>nix run github:omnilertlab/plasma -- doctor
+nix profile install github:omnilertlab/plasma</pre></div>
+<div class="tabpanel" id="t-source"><pre><span class="c"># Blood 0.0.29, pinned — or just: docker build -t plasma .</span>
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.29
+git clone https://github.com/omnilertlab/plasma &amp;&amp; cd plasma
+blood build --release --opt=z --lto=full -o plasma</pre></div>
+<p style="color:var(--mut);margin-top:14px;font-size:14px">Release binaries carry GitHub build-provenance attestations. Verify before you run:
+<code>gh attestation verify plasma-linux-x86_64 --repo omnilertlab/plasma</code>
+(macOS builds are ad-hoc signed, not notarized — no Apple Developer ID yet.)</p>
 </section>
 
-<section id="compare"><h2>Why Plasma</h2>
+<section id="mcp"><h2>MCP for AI agents</h2>
+<p style="color:var(--mut);margin-bottom:18px">Your agent can list, inspect, diagnose and preview reclaim.
+Writes are confirm-gated — only a real JSON <code>true</code> counts — and volumes
+are never deleted, exec never exposed, via MCP.</p>
+<div class="tabs" role="tablist" aria-label="MCP client">
+  <button role="tab" aria-selected="true" data-tab="m-code">Claude Code</button>
+  <button role="tab" aria-selected="false" data-tab="m-desktop">Claude Desktop</button>
+  <button role="tab" aria-selected="false" data-tab="m-cursor">Cursor</button>
+  <button role="tab" aria-selected="false" data-tab="m-docker">Via Docker</button>
+</div>
+<div class="tabpanel on" id="m-code"><pre>claude mcp add plasma -- plasma mcp</pre></div>
+<div class="tabpanel" id="m-desktop"><pre><span class="c"># claude_desktop_config.json</span>
+{
+  "mcpServers": {
+    "plasma": { "command": "plasma", "args": ["mcp"] }
+  }
+}</pre></div>
+<div class="tabpanel" id="m-cursor"><pre><span class="c"># .cursor/mcp.json</span>
+{
+  "mcpServers": {
+    "plasma": { "command": "plasma", "args": ["mcp"] }
+  }
+}</pre></div>
+<div class="tabpanel" id="m-docker"><pre>{
+  "mcpServers": {
+    "plasma": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i",
+               "-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
+               "ghcr.io/omnilertlab/plasma", "mcp"]
+    }
+  }
+}</pre></div>
+<div class="cast"><div id="mcp-cast"></div>
+<p>Real MCP stdio session against a real Docker daemon in CI: reclaim preview,
+an unconfirmed execute refused, a stop refused then approved. Long payloads
+truncated for legibility, marked in the recording.</p></div>
+</section>
+
+<section id="compare"><h2>Plasma vs lazydocker</h2>
 <table>
-<tr><th></th><th>Plasma</th><th>Docker Desktop</th></tr>
-<tr><td>Download size</td><td>0.91 MB</td><td>~2.1 GB*</td></tr>
-<tr><td>Idle memory</td><td>~3.0 MB</td><td>2.9 GB*</td></tr>
-<tr><td>Account required</td><td class="yes">No</td><td class="no">Yes, for some features</td></tr>
-<tr><td>Built-in MCP for AI agents</td><td class="yes">Yes</td><td class="no">No</td></tr>
-<tr><td>Licence</td><td class="yes">Open source</td><td class="no">Proprietary terms apply</td></tr>
+<tr><th></th><th>Plasma</th><th>lazydocker</th></tr>
+<tr><td>Binary size</td><td class="yes">&lt;1 MB</td><td>12.85 MB</td></tr>
+<tr><td>Idle RAM (TUI)</td><td class="yes">~3 MB</td><td>~18–20 MB</td></tr>
+<tr><td>Cold start</td><td class="yes">~1.2 ms</td><td>41–46 ms</td></tr>
+<tr><td>Exec shell / inspect / log search</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
+<tr><td>Disk reclaim with exact dry-run preview</td><td class="yes">Yes, volumes separate</td><td>Bulk prune, no preview</td></tr>
+<tr><td>Why did it die? (plain English)</td><td class="yes">Yes</td><td>Status + logs</td></tr>
+<tr><td>Built-in MCP for AI agents</td><td class="yes">Confirm-gated</td><td class="no">No</td></tr>
+<tr><td><code>--json</code> / CI</td><td class="yes">Yes</td><td class="no">No</td></tr>
+<tr><td>Podman</td><td class="yes">Verified in CI</td><td>Unofficial</td></tr>
+<tr><td>Compose views, image layers, mouse UI</td><td class="no">Not yet</td><td class="yes">Yes — lazydocker does more</td></tr>
 </table>
-<p style="color:var(--mut);margin-top:14px;font-size:14px">Plasma figures measured 1 Jan 2027 on Linux x86_64 — method in docs/BENCHMARKS.md. *Docker Desktop figures: Dec 2026 M4 Mac comparison (computingforgeeks.com), including its engine VM; Plasma cannot shrink that VM, it replaces the dashboard on top of your runtime.</p>
+<p style="color:var(--mut);margin-top:14px;font-size:14px">Measured by us against lazydocker v0.25.2 —
+fixture and real-daemon (20 containers, 60 s) methods and full numbers in
+<a href="https://github.com/omnilertlab/plasma/blob/main/docs/BENCHMARKS.md" style="color:var(--cyan)">docs/BENCHMARKS.md</a>.
+If you want lazydocker's feature set, use lazydocker — it costs ~18–20 MB RAM, fine on most machines.
+Plasma is for seeing what containers cost, reclaiming disk safely, and letting your agent help.</p>
 </section>
 
-<footer><span>Plasma by OmniLertLab</span><span>Written in Blood · MIT · No account, no telemetry</span></footer>
+<footer><span>Plasma by OmniLertLab · <a href="https://github.com/omnilertlab/plasma/blob/main/SECURITY.md" style="color:var(--cyan)">Security model</a></span><span>Written in Blood · MIT · No account, no telemetry</span></footer>
+<script src="vendor/asciinema-player.min.js"></script>
+<script>
+document.querySelectorAll('.tabs').forEach(function(tabs){
+  tabs.querySelectorAll('button').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      tabs.querySelectorAll('button').forEach(function(b){ b.setAttribute('aria-selected','false'); });
+      btn.setAttribute('aria-selected','true');
+      var panel = document.getElementById(btn.dataset.tab);
+      var sib = panel.parentElement.querySelectorAll('.tabpanel');
+      sib.forEach(function(p){ p.classList.remove('on'); });
+      panel.classList.add('on');
+    });
+  });
+});
+if (window.AsciinemaPlayer) {
+  AsciinemaPlayer.create('tui-demo.cast', document.getElementById('tui-cast'),
+    {cols: 110, rows: 36, autoPlay: false, preload: true, theme: 'asciinema'});
+  AsciinemaPlayer.create('mcp-demo.cast', document.getElementById('mcp-cast'),
+    {cols: 110, rows: 36, autoPlay: false, preload: true, theme: 'asciinema'});
+}
+</script>
 </div></body></html>
