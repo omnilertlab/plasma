@@ -24,14 +24,14 @@ COLS, ROWS = 110, 36
 # the scripted journey lands on interesting rows regardless: w/i/l/e
 # act on whatever is selected, which is always a real container.
 SCRIPT = [
-    (2.2, b"", "dashboard settles (auto-refresh)"),
+    (6.0, b"", "dashboard settles (first snapshot vs real daemon)"),
     (0.8, b"j", "select next"),
     (0.8, b"k", "select previous"),
     (1.2, b"G", "jump to bottom (CI: the OOM-killed container)"),
     (1.2, b"w", "why did it die?"),
-    (2.2, b"b", "back"),
+    (2.5, b"b", "back"),
     (1.2, b"R", "reclaim preview (dry-run)"),
-    (2.2, b"b", "back — nothing deleted"),
+    (2.5, b"b", "back — nothing deleted"),
     (1.2, b"g", "jump to top (a running container)"),
     (1.2, b"i", "inspect: env/mounts/health"),
     (2.0, b"b", "back"),

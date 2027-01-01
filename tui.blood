@@ -126,8 +126,11 @@ fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
             }
         }
         .Back => {
-            s.status = "refreshed"
-            tui_refresh(mut s)
+            // redraw from the last snapshot; the ticker refreshes it.
+            // A full snapshot against a real daemon takes seconds
+            // (per-container stats), so Back must not refetch.
+            s.mode = "dashboard"
+            s.status = "dashboard — auto-refresh 5s, r refresh now"
         }
         .Ports => {
             let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
@@ -278,7 +281,7 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
     }
     tui_refresh(mut state)
     state.status = "live — q quits"
-    let config = tui.RunConfig { title: "plasma", tick_ms: 2000 }
+    let config = tui.RunConfig { title: "plasma", tick_ms: 5000 }
     let rt_ui = tui.Runtime.new<Msg>(110, 36, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -290,7 +293,7 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
     scope {
         let ticker = fork {
             loop {
-                let slept = try { std.tasks.sleep(std.time.millis(2000))? } catch { _ => break }
+                let slept = try { std.tasks.sleep(std.time.millis(5000))? } catch { _ => break }
                 if sink.try_send(Msg.Refresh).is_err() {
                     break
                 }
@@ -345,26 +348,23 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
                 if s.sel + 1 < s.names.len() {
                     s.sel += 1
                 }
-                tui_refresh(mut s)
                 .Redraw
             } else if tui.matches_chord(tui.chord('k', 0), ev) {
                 if s.sel > 0 {
                     s.sel -= 1
                 }
-                tui_refresh(mut s)
                 .Redraw
             } else if tui.matches_chord(tui.chord('g', 0), ev) {
                 s.sel = 0
-                tui_refresh(mut s)
                 .Redraw
             } else if tui.matches_chord(tui.chord('G', 0), ev) {
                 if s.names.len() > 0 {
                     s.sel = s.names.len() - 1
                 }
-                tui_refresh(mut s)
                 .Redraw
             } else if tui.matches_chord(tui.chord('r', 0), ev) {
-                tui_handle(mut s, .Back)
+                s.mode = "dashboard"
+                tui_refresh(mut s)
                 .Redraw
             } else if tui.matches_chord(tui.chord('R', 0), ev) {
                 tui_handle(mut s, .Reclaim)

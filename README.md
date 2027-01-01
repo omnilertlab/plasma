@@ -129,7 +129,7 @@ blood build --release --opt=z --lto=full -o plasma
   2 usage · 3 no runtime) for scripts and CI.
 - **Keyboard-first TUI** — `j/k` select, `e` exec shell, `i` inspect,
   `l` logs (`/` searches), `R` reclaim preview, `p` ports, `w` why,
-  `s/x/t` start/stop/restart, `r` refresh (auto-refreshes every 2 s
+  `s/x/t` start/stop/restart, `r` refresh (auto-refreshes every 5 s
   on the dashboard), `q` quit.
 
 ```sh
