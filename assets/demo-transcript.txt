@@ -1,0 +1,68 @@
+Plasma demo transcript
+Source: real Docker daemon · GitHub Actions ubuntu-24.04 · 2027-01-01
+Containers: real nginx:alpine + redis:alpine running, one stopped alpine, one OOM-killed python:3-alpine (32 MiB limit, 200 MiB allocation), created by scripts/record-real-demo.py. Every line below is Plasma's real output from that session.
+
+$ plasma doctor
+✓ docker 28.0.4 (API 1.48, linux/amd64)
+  socket:     /var/run/docker.sock
+  containers: 4 · images: 10 · volumes: 0
+  reclaimable: 2.56 GB
+
+Run `plasma` for the dashboard, or `plasma reclaim --dry-run`.
+
+$ plasma ps
+plasma — docker 28.0.4 (API 1.48) · 4 containers (2 running) · RAM 11.6 MB · disk 2.80 GB · reclaimable 2.56 GB (+0 B in unused volumes)
+─
+CONTAINERS (by RAM)
+  ● plasma-demo-cache      redis:alpine               running  RAM 6.5 MB    CPU 0.1%   disk 0 B       ████████
+      ports: localhost:16379→6379/tcp
+  ● plasma-demo-web        nginx:alpine               running  RAM 5.0 MB    CPU 0.0%   disk 1.1 kB    ██████▁▁
+      ports: localhost:18080→80/tcp
+  ○ plasma-demo-oom        python:3-alpine            exited   RAM —       CPU —    disk 24.0 kB   ▁▁▁▁▁▁▁▁
+      Exited (137) 5 seconds ago — run: plasma why plasma-demo-oom
+  ○ plasma-demo-stopped    alpine                     exited   RAM —       CPU —    disk 0 B       ▁▁▁▁▁▁▁▁
+      Exited (0) 8 seconds ago — run: plasma why plasma-demo-stopped
+
+IMAGES (by size)
+  ghcr.io/github/gh-aw-firewall/age… 1.04 GB    unused
+  ghcr.io/dependabot/dependabot-upd… 846.2 MB   unused
+  ghcr.io/github/gh-aw-firewall/api… 375.7 MB   unused
+  ghcr.io/github/gh-aw-mcpg:latest   186.5 MB   unused
+  redis:alpine                       134.7 MB   1 container(s)
+  nginx:alpine                       69.0 MB    1 container(s)
+  ghcr.io/github/gh-aw-firewall/squ… 57.3 MB    unused
+  python:3-alpine                    53.8 MB    1 container(s)
+  ghcr.io/github/github-mcp-server:… 51.0 MB    unused
+  alpine:latest                      8.4 MB     1 container(s)
+
+VOLUMES (by size)
+  (none)
+
+Reclaimable now: 2.56 GB — preview exactly what would go:  plasma reclaim --dry-run
+
+$ plasma reclaim --dry-run
+Reclaim preview — nothing has been deleted yet.
+  24.0 kB     stopped container plasma-demo-oom (python:3-alpine)
+  0 B         stopped container plasma-demo-stopped (alpine)
+  57.3 MB     unused image ghcr.io/github/gh-aw-firewall/squid:latest
+  1.04 GB     unused image ghcr.io/github/gh-aw-firewall/agent:latest
+  375.7 MB    unused image ghcr.io/github/gh-aw-firewall/api-proxy:latest
+  186.5 MB    unused image ghcr.io/github/gh-aw-mcpg:latest
+  846.2 MB    unused image ghcr.io/dependabot/dependabot-updater-core:latest
+  51.0 MB     unused image ghcr.io/github/github-mcp-server:latest
+  2.56 GB     TOTAL (containers + images + build cache)
+
+Dry run only. To execute:  plasma reclaim
+
+$ plasma why plasma-demo-oom
+why did plasma-demo-oom die?
+  image:      python:3-alpine
+  state:      exited · exit code 137 · OOMKilled=false · restarts 0
+  finished:   2027-01-01T03:11:59.146910972Z
+
+  Exit 137 = SIGKILL (128+9). Usually the OOM killer or `docker kill`. Check memory first.
+
+$ plasma ports
+PORT MAP — docker
+  ● plasma-demo-cache      localhost:16379→6379/tcp
+  ● plasma-demo-web        localhost:18080→80/tcp

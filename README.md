@@ -6,8 +6,9 @@
 OOM crash diagnostics and port maps.**
 
 A **0.91 MB** native dashboard for every container on your machine —
-Docker today; Podman, Colima and OrbStack sockets auto-detected but
-**experimental (not yet verified on real machines — see Honesty box)**. See what each container costs you in
+Docker and Podman verified against real daemons in CI; Colima and
+OrbStack sockets auto-detected but **experimental (not yet verified —
+see Honesty box)**. See what each container costs you in
 RAM and disk, reclaim gigabytes with an exact preview first, and let your
 AI agent inspect it all over MCP.
 
@@ -19,11 +20,17 @@ No Electron. No account. No telemetry. Written in [Blood](https://github.com/ano
 
 ![Plasma demo](assets/demo.gif)
 
-<sub>Demo: real Plasma binary against a fake-Docker fixture with fictional
-containers (labelled on screen). Your containers will look less tidy.</sub>
+<sub>Demo recorded 1 Jan 2027 against a **real Docker daemon** (28.0.4,
+GitHub Actions ubuntu-24.04) with real containers: nginx + redis running,
+one stopped, one memory-limit-killed (exit 137). The 2.56 GB reclaimable
+is mostly the CI runner's preinstalled unused images — real, and exactly
+the kind of thing reclaim preview exists for. Frames are rendered from
+Plasma's captured CLI output; full [transcript](assets/demo-transcript.txt)
+and [asciinema cast](assets/demo.cast) are in the repo. Reproduce:
+`scripts/record-real-demo.py` (needs a real daemon).</sub>
 
 > [!WARNING]
-> **Plasma is new (v0.1) and Blood is early pre-alpha.** Plasma talks to
+> **Plasma is new (v0.2) and Blood is early pre-alpha.** Plasma talks to
 > your existing Docker/Podman socket; it never deletes anything without
 > showing you exactly what will go first, and volumes are excluded unless
 > you explicitly opt in. Expect bugs — please file them.
@@ -38,10 +45,12 @@ plasma          # keyboard-first dashboard
 ```
 
 Or download the binary directly from
-[Releases](https://github.com/omnilertlab/plasma/releases) (Linux x86_64
-0.91 MB, macOS Apple Silicon 0.84 MB), verify it against
-`SHA256SUMS`, and put it anywhere on your `PATH`. It is one file, linked
-only against libc.
+[Releases](https://github.com/omnilertlab/plasma/releases) (Linux
+x86_64 + arm64, macOS Apple Silicon + Intel), verify it against
+`SHA256SUMS` (build provenance is attested — `gh attestation verify`),
+and put it anywhere on your `PATH`. It is one file, linked only against
+libc. macOS binaries are ad-hoc codesigned, **not notarized** (no Apple
+Developer ID yet): if Gatekeeper objects, right-click → Open once.
 
 Or paste this prompt into your coding agent:
 
@@ -81,7 +90,7 @@ blood build --release --opt=z --lto=full -o plasma
   host-port warnings.
 - **MCP server** — `plasma mcp`: your agent can list, diagnose and
   preview reclaim; writes are confirm-gated; volumes are never deleted
-  via MCP in v0.1.
+  via MCP in v0.2.
 - **`--json` everywhere** + documented exit codes (0 ok · 1 error ·
   2 usage · 3 no runtime) for scripts and CI.
 - **Keyboard-first TUI** — `j/k` select, `r` refresh (auto-refreshes
@@ -123,7 +132,7 @@ Tools: `list_containers`, `disk_report`, `reclaim_preview`, `port_map`,
 `start_container`, `restart_container`, `reclaim_execute`
 (confirm-gated: the agent must show you the preview and get your
 approval, then call again with `confirm: true`). **Volumes are never
-deleted via MCP in v0.1.**
+deleted via MCP in v0.2.**
 
 Then ask your agent: *"Why is my disk full, and what can I safely
 reclaim?"* — it will answer with exact gigabytes.
@@ -132,10 +141,10 @@ reclaim?"* — it will answer with exact gigabytes.
 
 |  | **Plasma** | Docker Desktop | lazydocker | Portainer |
 |---|---|---|---|---|
-| App size | **0.91 MB**¹ | ~2.1 GB² | ~15–30 MB | server image + DB |
-| Idle RAM (dashboard) | **~3.0 MB**¹ | 2.9 GB² (engine + 1 nginx) | tens of MB | server + browser tab |
-| Cold start | **~1.2 ms**¹ | 2.4 s to API-ready² | <1 s | boot + login |
-| Works with Docker / Podman / Colima / OrbStack | ✅ Docker verified in CI; other three auto-detected, experimental/untested | Docker only | one socket; Podman unofficial | ✅ (server-side) |
+| App size | **0.91 MB**¹ | ~2.1 GB² | 12.85 MB³ | server image + DB |
+| Idle RAM (dashboard) | **~3.1–3.4 MB**¹ | 2.9 GB² (engine + 1 nginx) | ~18.2 MB³ (TUI, 3 s) | server + browser tab |
+| Cold start | **~1.2 ms**¹ | 2.4 s to API-ready² | 41–46 ms³ (`--version`) | boot + login |
+| Works with Docker / Podman / Colima / OrbStack | ✅ Docker + Podman verified in CI (real daemons, real containers); Colima/OrbStack auto-detected, experimental/untested | Docker only | one socket; Podman unofficial | ✅ (server-side) |
 | "What ate my disk?" ranked by GB | ✅ | buried | ❌ | ◐ |
 | Reclaim with exact dry-run preview | ✅ volumes separate, off by default | blunt prune | bulk prune, no preview | ◐ |
 | Why did it die? (plain English) | ✅ | exit code (+ Gordon, account) | status + logs | status + logs |
@@ -147,7 +156,12 @@ reclaim?"* — it will answer with exact gigabytes.
 | Runs your containers (is a runtime) | ❌ — uses yours | ✅ | ❌ | ❌ |
 
 <sub>¹ Measured 1 Jan 2027 on Linux x86_64 (AMD EPYC VM), generic-CPU
-release build; method + reproduce script: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+release build; method + reproduce scripts: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+³ lazydocker v0.25.2 official release binary, measured by us 1 Jan 2027 on
+the same machine, both TUIs against the same fixture socket;
+method + caveats in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). lazydocker
+does more (compose views, layers, bulk prune) — Plasma's edge is cost,
+reclaim preview, why-did-it-die, `--json` and MCP.
 ² Dec 2026, M4 Mac 24 GB, Docker Desktop 4.97:
 [computingforgeeks.com/docker-desktop-vs-orbstack-vs-colima](https://computingforgeeks.com/docker-desktop-vs-orbstack-vs-colima/) —
 their measurement, not ours, and it includes the engine VM.
@@ -158,9 +172,14 @@ on top.</sub>
 
 ## Honesty box
 
-- **Podman / Colima / OrbStack are experimental (untested)** on real
-  machines as of v0.1.0. Socket paths are auto-detected; if yours
+- **Podman is verified in CI** (real Podman socket + real nginx
+  container on a Linux runner, explicit socket and auto-detect, every
+  push). **Colima / OrbStack are still experimental (untested)** on real
+  machines as of v0.2.0 — socket paths are auto-detected; if yours
   fails, `plasma doctor` output in an issue helps us fix it fast.
+  (Colima CI attempt 1 Jan 2027: Colima 0.10.3 installs on a macOS
+  runner but its VZ virtual machine cannot start there — no nested
+  virtualization — so Colima needs a real-Mac test; OrbStack likewise.)
 
 - **Plasma is a dashboard, not a runtime.** It cannot shrink your Docker
   Desktop VM's RAM. If the VM itself is the problem, switch runtime
@@ -168,7 +187,7 @@ on top.</sub>
 - **Blood is early pre-alpha** (pinned 0.0.29). The binary is small and
   fast; the language underneath may change. Plasma's core is a thin
   Docker-API client, so it can move if it must.
-- **Local socket only.** No TLS, no remote hosts in v0.1 — partly
+- **Local socket only.** No TLS, no remote hosts in v0.2 — partly
   because Blood's crypto is unaudited, mostly because local-first is
   the point.
 - **No account, no telemetry, no phone-home.** Audit `main.blood` —
@@ -189,9 +208,9 @@ Desktop and Portainer own those, and do them well.
 ```sh
 blood check && blood test          # 7 unit tests
 blood build --release --opt=z --lto=full -o plasma
-bash tests/run-tests.sh ./plasma   # 31 integration tests vs fake Docker
+bash tests/run-tests.sh ./plasma   # 33 integration tests vs fake Docker
 python3 scripts/bench.py ./plasma  # size / startup / idle RSS
-python3 scripts/make-demo.py       # regenerate the demo GIF
+PLASMA_DEMO_SOURCE='real Docker daemon · <machine> · <date>' python3 scripts/record-real-demo.py ./plasma  # re-record demo (real daemon)
 ```
 
 The integration suite runs against `tests/fake-docker.py`, a fake Docker
