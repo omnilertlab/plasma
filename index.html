@@ -203,8 +203,8 @@ font:500 12px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:va
 </style></head><body>
 
 <div class="mast"><div class="wrap">
-<span><b>PLASMA(1)</b> <span class="dot">·</span> v0.4.0 <span class="dot">·</span> MIT</span>
-<span class="mid" id="weight">BINARY: ~1 MB</span>
+<span><b>PLASMA(1)</b> <span class="dot">·</span> v0.5.0 <span class="dot">·</span> MIT</span>
+<span class="mid" id="weight">BINARY: 0.99–1.17 MB BY PLATFORM</span>
 <span><a href="https://github.com/omnilertlab/plasma"><span class="host">github.com/</span>omnilertlab/plasma</a></span>
 </div></div>
 
@@ -392,7 +392,7 @@ blood build --release --opt=z --lto=full -o plasma</pre></div>
   <tr><th>--json / CI exit codes</th><td class="p">yes</td><td><span class="no">no</span></td></tr>
   <tr><th>Podman</th><td class="p">verified in CI</td><td>unofficial</td></tr>
   <tr><th>Compose stack view</th><td class="p">yes — grouped RAM/CPU/disk + stack actions</td><td class="p">yes</td></tr>
-  <tr><th>Remote host (ssh/tcp)</th><td class="p">yes — ssh encrypted, tcp plain (warned)</td><td><span class="no">local socket</span></td></tr>
+  <tr><th>Remote host (ssh/tcp)</th><td class="p">yes — ssh + TLS client certs (parallel), plain tcp warned; Windows via WSL2</td><td><span class="no">local socket</span></td></tr>
   <tr><th>Image layers, mouse UI</th><td><span class="no">not yet</span></td><td class="p">yes — lazydocker does more</td></tr>
   </tbody>
  </table></div>
@@ -405,10 +405,10 @@ blood build --release --opt=z --lto=full -o plasma</pre></div>
 <section id="honesty" class="rv">
  <h2><span><span class="no">06</span>Honesty box</span><i>read before you star</i></h2>
  <div class="honest"><ul>
-  <li><b>Plasma is new (v0.4) and Blood is early pre-alpha</b> (pinned 0.0.29). Expect bugs — please file them.</li>
+  <li><b>Plasma is new (v0.5) and Blood is early pre-alpha</b> (pinned 0.0.29). Expect bugs — please file them. If Blood stalls, pinned + reproducible builds keep released binaries working; the core is a thin Docker-API client that can move.</li>
   <li><b>Not a runtime.</b> It cannot shrink your Docker Desktop VM's RAM. Keep OrbStack / Colima / Podman; Plasma sits on top.</li>
   <li><b>Colima / OrbStack are experimental</b> on real Macs — socket paths auto-detected, CI-tested with fake HOME; a <code class="mono">plasma doctor</code> dump in an issue fixes it fast.</li>
-  <li><b>Local socket, ssh, or plain tcp.</b> ssh is encrypted via your own ssh config; tcp has no TLS (trusted LAN only, doctor warns). No phone-home either way. What Plasma does with your socket is spelled out in
+  <li><b>Local socket, ssh, TLS, or plain tcp.</b> ssh rides your own ssh config; TLS client certs (DOCKER_TLS_VERIFY) ride the system openssl with hostname verification; plain tcp is trusted-LAN only (doctor warns). No native Windows binary — WSL2 is the CI-tested Windows path. No phone-home either way. What Plasma does with your socket is spelled out in
   <a href="https://github.com/omnilertlab/plasma/blob/main/SECURITY.md">SECURITY.md</a> — socket access is root-equivalent, whoever holds it.</li>
   <li><b>Nothing deletes without a preview.</b> Volumes are off by default and need a typed <code class="mono">DELETE VOLUMES</code>.</li>
  </ul></div>
