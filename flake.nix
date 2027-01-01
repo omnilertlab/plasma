@@ -5,7 +5,7 @@
 
   outputs = { self, nixpkgs }:
     let
-      version = "0.4.0";
+      version = "0.5.0";
       # Release binaries, verified against the release SHA256SUMS.
       # (Building from source needs the Blood toolchain + package
       # fetches, which don't fit the Nix sandbox; the Dockerfile is
@@ -13,19 +13,19 @@
       assets = {
         x86_64-linux = {
           asset = "plasma-linux-x86_64";
-          sha256 = "120fcc938f528f8e568003e8c24cadbbcb553a73a8be5bde91318b3c0318800e";
+          sha256 = "3cfd3db3d5ca62f1544945cd76e8a85af79c601143501245880b408d34f48666";
         };
         aarch64-linux = {
           asset = "plasma-linux-arm64";
-          sha256 = "72704fce998bd76b3b7892e9c9059dd4490bd9de88c00a8ede31b945c2cb2fe7";
+          sha256 = "b1900526cb08353ea772da246425d0583bb3986a8694fb07f0104646e902bec8";
         };
         aarch64-darwin = {
           asset = "plasma-macos-arm64";
-          sha256 = "445c7dcc0dbada07c9b3ad0b679c889c2a1b4c575f62b190e3b8bd1c4e53303e";
+          sha256 = "cf7f411790ec0052fbf1e5af3097bec5a7f68a6a747f1e5bc69226c2444cf51e";
         };
         x86_64-darwin = {
           asset = "plasma-macos-x86_64";
-          sha256 = "a4c7c4b24b415a79b07bbbc3b98d8c76cc57bc05d72d6c031186d925c599f56b";
+          sha256 = "30817a4b2a21cb42687c982887cdbc6aa59016c5700739574e6739f9d79edd3c";
         };
       };
       forSystems = nixpkgs.lib.genAttrs (builtins.attrNames assets);

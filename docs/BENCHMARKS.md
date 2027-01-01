@@ -199,12 +199,10 @@ in this measurement.
 
 ## v0.5.0: scale, remote parallelism, TLS, fuzz, reproducibility
 
-- **Per-platform sizes** (v0.4.0 release assets; v0.5.0 assets are
-  listed on the release page and in the flake/brew hashes):
-  Linux x86_64 1,084,296 B, Linux arm64 984,952 B,
-  macOS Apple Silicon 1,005,024 B, macOS Intel 1,155,360 B.
-  "~1 MB" is that range. Local v0.5.0 Linux x86_64 build:
-  1,093,808 B.
+- **Per-platform sizes** (v0.5.0 release assets):
+  Linux x86_64 1,094,696 B, Linux arm64 994,184 B,
+  macOS Apple Silicon 1,005,072 B, macOS Intel 1,167,776 B.
+  "~1 MB" is that range (0.99–1.17 MB).
 - **Lead number is end-to-end latency, not cold start.** Cold start
   (~0.6 ms) is process start only; what a user waits for is `ps`
   against a real daemon (~304 ms median at 20 containers, v0.4 CI;

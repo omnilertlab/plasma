@@ -59,10 +59,10 @@ Or download the binary directly from
 x86_64 + arm64, macOS Apple Silicon + Intel), verify it against
 `SHA256SUMS` (build provenance is attested — `gh attestation verify`),
 and put it anywhere on your `PATH`. It is one file, linked only against
-libc. Per-platform release sizes (v0.4.0 assets; v0.5.0 in
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md)): Linux x86_64 **1.08 MB**,
-Linux arm64 **0.98 MB**, macOS Apple Silicon **1.01 MB**, macOS Intel
-**1.16 MB** — "~1 MB" is the range, not every platform. Builds are
+libc. Per-platform release sizes (v0.5.0 assets): Linux x86_64
+**1.09 MB** (1,094,696 B), Linux arm64 **0.99 MB** (994,184 B),
+macOS Apple Silicon **1.01 MB** (1,005,072 B), macOS Intel
+**1.17 MB** (1,167,776 B) — "~1 MB" is the range, not every platform. Builds are
 reproducible: CI builds twice in clean directories and compares
 SHA-256 on every push (job `reproducible`). macOS binaries are ad-hoc codesigned, **not notarized** (no Apple
 Developer ID yet): if Gatekeeper objects, right-click → Open once.
@@ -234,7 +234,7 @@ reclaim?"* — it will answer with exact gigabytes.
 
 |  | **Plasma** | Docker Desktop | lazydocker | Portainer |
 |---|---|---|---|---|
-| App size | **0.98–1.16 MB**¹ by platform (Linux x86_64 1.08, arm64 0.98; macOS arm64 1.01, Intel 1.16) | ~2.1 GB² | 12.85 MB³ | server image + DB |
+| App size | **0.99–1.17 MB**¹ by platform (Linux x86_64 1.09, arm64 0.99; macOS arm64 1.01, Intel 1.17) | ~2.1 GB² | 12.85 MB³ | server image + DB |
 | Idle RAM (dashboard) | **~4.0 MB**¹ (real daemon, 20 containers) | 2.9 GB² (engine + 1 nginx) | ~18.2 MB³ (TUI, 3 s) | server + browser tab |
 | End-to-end `ps` | **302 ms median / 308 ms p95 at 20 real containers; 669/742 ms at 120**¹ (CI, real daemon; mostly the daemon's own `/system/df`) | — (GUI) | — (TUI only) | — (web UI) |
 | Cold start | ~0.6–1.2 ms¹ (process start only — the row above is what you wait for) | 2.4 s to API-ready² | 41–46 ms³ (`--version`) | boot + login |
