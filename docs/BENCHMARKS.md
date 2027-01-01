@@ -13,7 +13,7 @@ glibc. Build: Blood 0.0.29 pinned, `BLOOD_CPU=generic`,
 
 | Metric | Result | Method |
 |---|---|---|
-| Binary size (Linux x86_64) | **912,448 bytes = 0.91 MB** | `ls -l` on the release binary |
+| Binary size (Linux x86_64) | **912,880 bytes = 0.91 MB** | `ls -l` on the release binary |
 | Cold start (`plasma version`) | **1.2 ms** median | 30 runs, `time.perf_counter` around subprocess |
 | `plasma doctor` end-to-end | **4.2 ms** median | 30 runs vs fake-Docker fixture; includes full snapshot fetch (containers + stats + images + volumes + df) |
 | `plasma ps` end-to-end | **4.0 ms** median | same |
@@ -55,6 +55,43 @@ dashboard you get bundled with a multi-GB runtime — and if you already
 run OrbStack/Colima/Podman, Plasma adds ~3 MB on top and changes
 nothing else.
 
-lazydocker binary size (~15–30 MB) is the usual Go release size range;
-Portainer is a server image plus database. Neither was re-measured for
-v0.1; treat those cells as approximate.
+Portainer is a server image plus database; that cell is approximate.
+
+## Plasma vs lazydocker (measured by us, 1 Jan 2027)
+
+lazydocker **v0.25.2** official release binary
+(`lazydocker_0.25.2_Linux_x86_64.tar.gz`, 4,934,171 bytes, verified
+against that release's `checksums.txt`: OK) vs Plasma **v0.2.0** release
+build, same machine as above (Linux x86_64 VM, AMD EPYC 9D25, 8 GB RAM).
+Both TUIs ran against the **same fake-Docker fixture socket**
+(`tests/fake-docker.py`, 7 fictional containers) so the daemon side is
+identical and only the dashboard process differs. Four runs of
+`scripts/bench-compare.py`; ranges below are min–max across runs.
+
+| Metric | Plasma 0.2.0 | lazydocker 0.25.2 | Method |
+|---|---|---|---|
+| Binary size | **912,880 B = 0.91 MB** | **12,853,432 B = 12.85 MB** (14.1×) | `ls -l` on extracted release binary |
+| Cold start (`version`) | **1.15–1.27 ms** median | **41–46 ms** median | 30 runs each, `time.perf_counter` around subprocess |
+| TUI idle RSS after 3 s | **3,124–3,432 KiB** (~3.1–3.4 MB) | **18,560–18,684 KiB** (~18.2 MB) | VmRSS in a 140×40 pty, fixture socket |
+| TUI idle RSS after 8 s | **same as 3 s** (flat) | **20,540–20,836 KiB** (~20.3 MB, still growing) | same, +5 s |
+
+Reproduce:
+
+```sh
+# download lazydocker v0.25.2 Linux_x86_64 from
+# https://github.com/jesseduffield/lazydocker/releases and verify checksums.txt
+python3 scripts/bench-compare.py ./plasma /path/to/lazydocker
+```
+
+Caveats, plainly:
+
+- The fixture is not a real daemon. Against a real Docker/Podman socket
+  both dashboards also pay daemon latency; Plasma's `doctor`/`ps`
+  end-to-end against the fixture is ~4 ms (above), lazydocker has no
+  equivalent one-shot CLI to compare.
+- lazydocker does more than Plasma (compose/service views, image
+  layers, bulk prune, mouse UI) and is a mature project; Plasma's edge
+  is size, start/RAM cost, reclaim preview, why-did-it-die, `--json`
+  and MCP. If you want lazydocker's feature set, use lazydocker — it
+  costs ~18–20 MB RAM, which is fine on most machines.
+- RSS figures are the dashboard process only, same caveat as above.

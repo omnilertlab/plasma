@@ -28,7 +28,8 @@ STATE = {
     "containers": [
         ctr("a1b2c3d4e5f6" + "0" * 52, "shop-web", "nginx:1.27-alpine", "running",
             "Up 3 days", 42 * MB,
-            [{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"}],
+            [{"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"},
+             {"IP": "::", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"}],
             {"com.docker.compose.project": "shop", "com.docker.compose.service": "web"}),
         ctr("b2c3d4e5f6a1" + "1" * 52, "shop-api", "shop/api:2.4.1", "running",
             "Up 3 days", 310 * MB,

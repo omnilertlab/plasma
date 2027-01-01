@@ -471,10 +471,19 @@ fn fetch_ctrs(socket: str) -> Vec<Ctr> needs { std.sys.Unix, std.sys.Net } {
                 } else {
                     "localhost:$pub→$priv_port/$typ"
                 }
-                ports.push(label.clone())
-                port_strs.push("$pub")
+                // Docker reports one entry per address family (0.0.0.0 + ::)
+                // for the same published port — dedupe so the port map and
+                // duplicate detection don't double-count a single binding.
+                if !ports.contains(label) {
+                    ports.push(label.clone())
+                }
+                if !port_strs.contains("$pub") {
+                    port_strs.push("$pub")
+                }
             } else if priv_port > 0 {
-                ports.push("$priv_port/$typ (not published)")
+                if !ports.contains("$priv_port/$typ (not published)") {
+                    ports.push("$priv_port/$typ (not published)")
+                }
             }
         }
         list.push(Ctr {

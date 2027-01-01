@@ -34,6 +34,10 @@ OUT="$("$BIN" why worker-old)"; contains "$OUT" "out-of-memory killer"; check "w
 contains "$OUT" "Killed"; check "why shows last logs (demuxed)" $?
 OUT="$("$BIN" why docs-preview)"; contains "$OUT" "Exited cleanly"; check "why clean exit" $?
 OUT="$("$BIN" ports)"; contains "$OUT" "localhost:8080"; check "port map" $?
+# fixture shop-web has IPv4+IPv6 entries for 8080 (like real Docker): must
+# render once and must NOT trigger the duplicate-host-port warning
+[ "$(printf '%s' "$OUT" | grep -o 'localhost:8080' | wc -l)" -eq 1 ]; check "IPv4+IPv6 port deduped" $?
+contains "$OUT" "claimed by more than one"; [ $? -ne 0 ]; check "no false duplicate-port warning" $?
 OUT="$("$BIN" logs shop-web)"; contains "$OUT" "ready"; check "logs demuxed" $?
 OUT="$("$BIN" logs shop)"; contains "$OUT" "shop-api"; check "compose project logs" $?
 # MCP handshake + tools

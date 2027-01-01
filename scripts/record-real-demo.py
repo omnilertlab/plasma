@@ -46,9 +46,10 @@ def setup_containers():
     sh(["docker", "run", "-d", "--name", "plasma-demo-web", "-p", "18080:80", "nginx:alpine"])
     sh(["docker", "run", "-d", "--name", "plasma-demo-cache", "-p", "16379:6379", "redis:alpine"])
     sh(["docker", "run", "--name", "plasma-demo-stopped", "alpine", "true"])
-    # 16 MiB limit, allocate far more: kernel OOM-kills it (exit 137).
-    sh(["docker", "run", "--name", "plasma-demo-oom", "-m", "16m", "alpine",
-        "sh", "-c", "dd if=/dev/zero of=/dev/null bs=1M count=256"], check=False)
+    # 32 MiB limit, allocate 200 MiB: kernel OOM-kills it (exit 137).
+    # (dd to /dev/null allocates nothing — verified the hard way in CI.)
+    sh(["docker", "run", "--name", "plasma-demo-oom", "-m", "32m", "python:3-alpine",
+        "python3", "-c", "x=bytearray(200*1024*1024); print(len(x))"], check=False)
     time.sleep(2)
 
 def run_plasma(args):
@@ -103,7 +104,7 @@ def main():
     ]
     frames, durations, transcript, cast = [], [], [], []
     setup_note = ("Containers: real nginx:alpine + redis:alpine running, one stopped "
-                  "alpine, one OOM-killed alpine (16 MiB limit), created by "
+                  "alpine, one OOM-killed python:3-alpine (32 MiB limit, 200 MiB allocation), created by "
                   "scripts/record-real-demo.py. "
                   if os.environ.get("PLASMA_DEMO_SKIP_SETUP") != "1"
                   else "Container setup was skipped (PLASMA_DEMO_SKIP_SETUP=1); "

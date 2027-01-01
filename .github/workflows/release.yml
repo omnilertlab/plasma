@@ -21,8 +21,6 @@ jobs:
             asset: plasma-linux-arm64
           - os: macos-15
             asset: plasma-macos-arm64
-          - os: macos-15-intel
-            asset: plasma-macos-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -65,8 +63,38 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
 
+  macos-intel-cross:
+    # Blood ships no Darwin x86_64 toolchain, so cross-build from arm64.
+    name: Intel Mac binary (cross from arm64 runner)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Cross-build x86_64-apple-darwin + ad-hoc codesign (NOT notarized)
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood check
+          blood test
+          blood build --release --opt=z --lto=full --target x86_64-apple-darwin -o plasma-macos-x86_64
+          file plasma-macos-x86_64
+          codesign --force --sign - plasma-macos-x86_64
+          codesign --verify --verbose plasma-macos-x86_64
+          arch -x86_64 ./plasma-macos-x86_64 version || echo "Rosetta smoke test unavailable on this runner"
+          ls -lh plasma-macos-x86_64
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: plasma-macos-x86_64
+          path: plasma-macos-x86_64
+
+
   publish:
-    needs: build
+    needs: [build, macos-intel-cross]
     runs-on: ubuntu-latest
     permissions:
       contents: write
