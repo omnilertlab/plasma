@@ -942,11 +942,9 @@ fn cpu_between(before_cpu: u64, before_sys: u64, s: StatSample) -> Option<u64> {
 // Stats without the 1s-per-container stall. The old code fetched
 // /stats?stream=false sequentially: Docker waits ~1s per container to
 // build precpu_stats, so 20 containers took 3.4-4.0s. Now:
-//   full: two pipelined one-shot rounds (all connections open at
-//         once via http_multi); RAM from round 2, CPU% from the
-//         delta between rounds. Round 1 rides in the same wave as
-//         images/volumes/df, so the CPU window overlaps the slowest
-//         list call instead of adding to it.
+//   full: two pipelined one-shot rounds 50ms apart (all connections
+//         open at once via http_multi); RAM from round 2, CPU% from
+//         the delta between rounds.
 //   fast: one one-shot round; RAM exact, CPU% only when the daemon
 //         still sends precpu_stats (Podman), else cpu_known=false
 //         and the UI shows — instead of a fake 0.0%.
@@ -1005,10 +1003,9 @@ fn apply_two_rounds(mut ctrs: Vec<Ctr>, idxs: Vec<u64>, round_a: Vec<Resp>, roun
     }
 }
 
-// Finish stats given round A responses (already fetched, possibly in
-// the same wave as the list calls). Full mode sleeps 100ms — the
-// window since round A was sampled is already at least the wave's
-// duration — then takes round B.
+// Finish stats given round A responses. Full mode sleeps 50ms
+// (counter resolution is nanoseconds; the window only needs to be
+// long enough for a stable delta), then takes round B.
 fn finish_stats(socket: str, mut ctrs: Vec<Ctr>, idxs: Vec<u64>, round_a: Vec<Resp>, mode: str)
     needs { std.sys.Host, std.tasks.Tasks }
 {
@@ -1037,7 +1034,7 @@ fn finish_stats(socket: str, mut ctrs: Vec<Ctr>, idxs: Vec<u64>, round_a: Vec<Re
         apply_one_round(mut ctrs, idxs, round_a)
         return
     }
-    let _ = try { std.tasks.sleep(std.time.millis(100))? } catch { _ => () }
+    let _ = try { std.tasks.sleep(std.time.millis(50))? } catch { _ => () }
     let (_, reqs_b) = stats_reqs(ctrs)
     apply_two_rounds(mut ctrs, idxs, round_a, http_multi(socket, reqs_b))
 }
@@ -1098,38 +1095,24 @@ fn parse_vols(body: str) -> Vec<Vol> {
 // "fast" (one one-shot stats round), "full" (two rounds, CPU delta).
 // List calls and stats round A are pipelined concurrently.
 fn fetch_snap(rt: Runtime, mode: str) -> Snap needs { std.sys.Host, std.tasks.Tasks } {
-    // Wave 1: containers (stats need their IDs). Wave 2: stats round A
-    // pipelined together with images/volumes/df, so the CPU window
-    // overlaps the slowest list call (usually /system/df) instead of
-    // stacking on top of it. "none" mode pipelines all four lists.
-    let (ctrs, imgs, vols, df_resp) = if mode == "none" {
-        let base = http_multi(rt.socket, [
-            Req { method: "GET", path: "/containers/json?all=1&size=1" },
-            Req { method: "GET", path: "/images/json?all=0" },
-            Req { method: "GET", path: "/volumes" },
-            Req { method: "GET", path: "/system/df" },
-        ])
-        (
-            if base[0].status == 200 { parse_ctrs(base[0].body) } else { [] },
-            if base[1].status == 200 { parse_imgs(base[1].body) } else { [] },
-            if base[2].status == 200 { parse_vols(base[2].body) } else { [] },
-            Resp { status: base[3].status, body: base[3].body.clone() },
-        )
-    } else {
-        let ctr_resp = try { http_req(rt.socket, "GET", "/containers/json?all=1&size=1")? }
-            catch { _ => Resp { status: 0, body: "" } }
-        let ctrs = if ctr_resp.status == 200 { parse_ctrs(ctr_resp.body) } else { [] }
-        let (idxs, wave) = stats_reqs(ctrs)
-        wave.push(Req { method: "GET", path: "/images/json?all=0" })
-        wave.push(Req { method: "GET", path: "/volumes" })
-        wave.push(Req { method: "GET", path: "/system/df" })
-        let resps = http_multi(rt.socket, wave)
-        let n = idxs.len()
-        let imgs = if resps[n].status == 200 { parse_imgs(resps[n].body) } else { [] }
-        let vols = if resps[n + 1].status == 200 { parse_vols(resps[n + 1].body) } else { [] }
-        let df_resp = Resp { status: resps[n + 2].status, body: resps[n + 2].body.clone() }
-        finish_stats(rt.socket, mut ctrs, idxs, resps.slice(0, n), mode)
-        (ctrs, imgs, vols, df_resp)
+    // All four list calls pipelined; /system/df is usually the long
+    // pole, so it starts at t=0 alongside the rest. Stats rounds
+    // follow (they need container IDs from the list).
+    let base = http_multi(rt.socket, [
+        Req { method: "GET", path: "/containers/json?all=1&size=1" },
+        Req { method: "GET", path: "/images/json?all=0" },
+        Req { method: "GET", path: "/volumes" },
+        Req { method: "GET", path: "/system/df" },
+    ])
+    let ctrs = if base[0].status == 200 { parse_ctrs(base[0].body) } else { [] }
+    let imgs = if base[1].status == 200 { parse_imgs(base[1].body) } else { [] }
+    let vols = if base[2].status == 200 { parse_vols(base[2].body) } else { [] }
+    let df_resp = Resp { status: base[3].status, body: base[3].body.clone() }
+    if mode != "none" {
+        let (idxs, reqs) = stats_reqs(ctrs)
+        if !idxs.is_empty() {
+            finish_stats(rt.socket, mut ctrs, idxs, http_multi(rt.socket, reqs), mode)
+        }
     }
     let layers: u64 = 0
     let cache: u64 = 0

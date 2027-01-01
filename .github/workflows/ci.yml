@@ -238,6 +238,7 @@ jobs:
           PLASMA_BIN=./plasma LAZYDOCKER_BIN=/tmp/lazydocker BENCH_SECONDS=60 \
             python3 scripts/bench-real.py | tee bench-real.txt
           echo "== ps latency, 20 real containers (v0.4 pipelined one-shot stats) =="
+          set -o pipefail
           python3 - <<'PY' | tee ps-latency.txt
           import json, statistics, subprocess, time
           def timed(args, n=7):

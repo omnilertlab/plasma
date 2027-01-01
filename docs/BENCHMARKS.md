@@ -150,8 +150,9 @@ before any response is read, batches of 32). Full mode takes two
 rounds 200 ms apart and derives CPU% from the counter delta;
 `--fast` takes one round (RAM exact, CPU honestly unknown unless
 the daemon reports `precpu_stats`). The four list calls
-(containers/images/volumes/df) are pipelined the same way, and
-commands that don't show stats fetch none. ssh:// endpoints fall
+(containers/images/volumes/df) are pipelined the same way — on a
+real daemon `/system/df` is usually the long pole — and commands
+that don't show stats fetch none. ssh:// endpoints fall
 back to sequential per-request ssh (each request is its own
 `dial-stdio`), so remote `ps` pays ssh round-trips per container —
 `--fast` halves that; this is stated, not hidden.
@@ -162,8 +163,8 @@ to mimic a real daemon, one-shot delayed 10 ms):
 
 | Command | v0.4.0 | Notes |
 |---|---|---|
-| `plasma ps --json` (full) | **216 ms** | CPU window overlaps the list wave |
-| `plasma ps --fast --json` | **33 ms** | one round, `cpu_known: false` |
+| `plasma ps --json` (full) | **115 ms** | two rounds, 50 ms CPU window |
+| `plasma ps --fast --json` | **43 ms** | one round, `cpu_known: false` |
 | `plasma doctor` | **7 ms** | no stats fetched |
 
 Real-daemon measurement: CI job `bench-real` starts 20 real
