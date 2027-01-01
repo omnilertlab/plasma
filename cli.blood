@@ -1,0 +1,622 @@
+namespace plasma
+
+// ---------- CLI ----------
+
+struct Opts {
+    cmd: str
+    arg: str
+    json: bool
+    dry_run: bool
+    yes: bool
+    volumes: bool
+    follow: bool
+    socket_override: str
+    grep: str
+    rest: Vec<str>
+}
+
+fn parse_opts(args: Vec<str>) -> Opts {
+    let o = Opts {
+        cmd: "",
+        arg: "",
+        json: false,
+        dry_run: false,
+        yes: false,
+        volumes: false,
+        follow: false,
+        socket_override: "",
+        grep: "",
+        rest: [],
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--json" {
+            o.json = true
+        } else if a == "--dry-run" {
+            o.dry_run = true
+        } else if a == "--yes" || a == "-y" {
+            o.yes = true
+        } else if a == "--volumes" {
+            o.volumes = true
+        } else if a == "--follow" || a == "-f" {
+            o.follow = true
+        } else if a == "--socket" && i + 1 < args.len() {
+            i += 1
+            o.socket_override = args[i].clone()
+        } else if a.starts_with("--socket=") {
+            o.socket_override = a[9..a.len()].clone()
+        } else if (a == "--grep" || a == "-g") && i + 1 < args.len() {
+            i += 1
+            o.grep = args[i].clone()
+        } else if a.starts_with("--grep=") {
+            o.grep = a[7..a.len()].clone()
+        } else if o.cmd.len() == 0 {
+            o.cmd = a.clone()
+        } else if o.arg.len() == 0 {
+            o.arg = a.clone()
+        } else {
+            o.rest.push(a.clone())
+        }
+        i += 1
+    }
+    o
+}
+
+fn no_runtime_msg() -> str {
+    "plasma: no container runtime found.\n\nTried Docker, Docker Desktop, OrbStack, Colima and Podman sockets.\nStart one of them, then run `plasma doctor`:\n  Docker Desktop / OrbStack: open the app\n  Colima:  colima start\n  Podman:  podman machine start   (or: systemctl --user start podman.socket)\n  Custom:  PLASMA_SOCKET=/path/to.sock plasma doctor\n           DOCKER_HOST=unix:///path/to.sock plasma doctor"
+}
+
+fn resolve_runtime(o: Opts) -> Option<Runtime>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net }
+{
+    if o.socket_override.len() > 0 {
+        return probe(Candidate {
+            runtime: "custom",
+            socket: o.socket_override.clone(),
+            source: "--socket",
+        })
+    }
+    detect()
+}
+
+fn read_line() -> str needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    let _ = try { std.sys.Stdio.read_in(mut buf)? } catch { _ => 0 }
+    buf.into_str_lossy().trim()
+}
+
+fn cmd_doctor(o: Opts) -> u8 needs { std.sys.Host } {
+    let found: Option<Runtime> = .None
+    let tried: Vec<str> = []
+    if o.socket_override.len() > 0 {
+        let c = Candidate { runtime: "custom", socket: o.socket_override.clone(), source: "--socket" }
+        if probe(c) is .Some(rt) {
+            found = .Some(rt)
+        }
+        tried.push("--socket ${o.socket_override}")
+    } else {
+        for c in candidates() {
+            tried.push("${c.source}: ${c.socket}")
+            if found.is_none() {
+                if probe(c) is .Some(rt) {
+                    found = .Some(rt)
+                }
+            }
+        }
+    }
+    if found is .Some(rt) {
+        let snap = fetch_snap(rt.clone())
+        if o.json {
+            let tried_json = ""
+            let first_tried = true
+            for t in tried {
+                if !first_tried {
+                    tried_json.push(",")
+                }
+                first_tried = false
+                tried_json.push(jq(t))
+            }
+            let notes_json = ""
+            let first_note = true
+            for note in discovery_notes() {
+                if !first_note {
+                    notes_json.push(",")
+                }
+                first_note = false
+                notes_json.push(jq(note))
+            }
+            let _ = out("{\"ok\":true,\"runtime\":${jq(rt.name)},\"socket\":${jq(rt.socket)},\"version\":${jq(rt.version)},\"api\":${jq(rt.api)},\"os\":${jq(rt.os)},\"arch\":${jq(rt.arch)},\"containers\":${snap.ctrs.len()},\"images\":${snap.imgs.len()},\"volumes\":${snap.vols.len()},\"tried\":[$tried_json],\"notes\":[$notes_json]}")
+        } else {
+            let _ = out("✓ ${rt.name} ${rt.version} (API ${rt.api}, ${rt.os}/${rt.arch})")
+            let _ = out("  socket:     ${rt.socket}")
+            let _ = out("  containers: ${snap.ctrs.len()} · images: ${snap.imgs.len()} · volumes: ${snap.vols.len()}")
+            let _ = out("  reclaimable: ${fmt_bytes(reclaim_plan(snap).total)}")
+            for note in discovery_notes() {
+                let _ = out("  note: $note")
+            }
+            let _ = out("\nRun `plasma` for the dashboard, or `plasma reclaim --dry-run`.")
+        }
+        0
+    } else {
+        if o.json {
+            let notes_json = ""
+            let first_note = true
+            for note in discovery_notes() {
+                if !first_note {
+                    notes_json.push(",")
+                }
+                first_note = false
+                notes_json.push(jq(note))
+            }
+            let tried_json = ""
+            let first_tried = true
+            for t in tried {
+                if !first_tried {
+                    tried_json.push(",")
+                }
+                first_tried = false
+                tried_json.push(jq(t))
+            }
+            let _ = out("{\"ok\":false,\"error\":\"no runtime found\",\"tried\":[$tried_json],\"notes\":[$notes_json]}")
+        } else {
+            eout(no_runtime_msg())
+            eout("\nSockets tried:")
+            for t in tried {
+                eout("  $t")
+            }
+            for note in discovery_notes() {
+                eout("\nnote: $note")
+            }
+        }
+        3
+    }
+}
+
+fn cmd_ports(snap: Snap, o: Opts) -> u8 needs { std.sys.Stdio } {
+    // duplicate host-port detection
+    let seen: Vec<str> = []
+    let dupes: Vec<str> = []
+    for c in snap.ctrs {
+        for p in c.port_list {
+            if seen.contains(p) && !dupes.contains(p) {
+                dupes.push(p.clone())
+            }
+            seen.push(p.clone())
+        }
+    }
+    if o.json {
+        let s = "{\"ports\":["
+        let first = true
+        for c in snap.ctrs {
+            if c.ports.len() == 0 {
+                continue
+            }
+            if !first {
+                s.push(",")
+            }
+            first = false
+            s.push("{\"container\":${jq(c.name)},\"state\":${jq(c.state)},\"ports\":${jq(c.ports)}}")
+        }
+        s.push("],\"duplicate_host_ports\":[")
+        first = true
+        for d in dupes {
+            if !first {
+                s.push(",")
+            }
+            first = false
+            s.push(jq(d))
+        }
+        s.push("]}")
+        let _ = out(s)
+        return 0
+    }
+    let _ = out("PORT MAP — ${snap.rt.name}")
+    let any = false
+    for c in snap.ctrs {
+        if c.ports.len() > 0 {
+            any = true
+            let mark = if c.state == "running" { "●" } else { "○" }
+            let _ = out("  $mark ${pad_to(trunc(c.name, 22), 22)} ${c.ports}")
+        }
+    }
+    if !any {
+        let _ = out("  (no published ports)")
+    }
+    for d in dupes {
+        let _ = out("  ⚠ host port $d is claimed by more than one container — only one can bind it")
+    }
+    0
+}
+
+fn container_action(socket: str, snap: Snap, action: str, key: str) -> u8
+    needs { std.sys.Host }
+{
+    // key may be a compose project: apply to every container in it
+    let targets: Vec<Ctr> = []
+    for c in snap.ctrs {
+        if c.project == key && key.len() > 0 {
+            targets.push(c.clone())
+        }
+    }
+    if targets.is_empty() {
+        let method = if action == "rm" { "DELETE" } else { "POST" }
+        let path = if action == "rm" {
+            "/containers/${url_escape(key, false)}?v=false&force=false"
+        } else {
+            "/containers/${url_escape(key, false)}/$action"
+        }
+        let resp = try { http_req(socket, method, path)? } catch { _ => Resp { status: 0, body: "" } }
+        if resp.status >= 200 && resp.status < 300 {
+            let _ = out("$action $key: ok")
+            return 0
+        }
+        eout("plasma: $action $key failed (HTTP ${resp.status}) ${resp.body}")
+        return 1
+    }
+    let failed: u64 = 0
+    for c in targets {
+        let method = if action == "rm" { "DELETE" } else { "POST" }
+        let path = if action == "rm" {
+            "/containers/${url_escape(c.id, false)}?v=false&force=false"
+        } else {
+            "/containers/${url_escape(c.id, false)}/$action"
+        }
+        let resp = try { http_req(socket, method, path)? } catch { _ => Resp { status: 0, body: "" } }
+        if resp.status >= 200 && resp.status < 300 {
+            let _ = out("$action ${c.name} [${c.project}]: ok")
+        } else {
+            failed += 1
+            eout("plasma: $action ${c.name} failed (HTTP ${resp.status})")
+        }
+    }
+    if failed == 0 { 0 } else { 1 }
+}
+
+fn fetch_logs(socket: str, key: str, tail: u64) -> str needs { std.sys.Unix, std.sys.Net } {
+    let resp = try {
+        http_req(socket, "GET", "/containers/${url_escape(key, false)}/logs?stdout=1&stderr=1&tail=$tail")?
+    } catch { _ => Resp { status: 0, body: "" } }
+    if resp.status == 200 {
+        demux_logs(resp.body)
+    } else {
+        ""
+    }
+}
+
+fn cmd_logs(o: Opts, snap: Snap) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    if o.arg.len() == 0 {
+        eout("usage: plasma logs [--follow] [--grep TEXT] <container|compose-project>")
+        return 2
+    }
+    // compose project logs
+    let is_project = false
+    for c in snap.ctrs {
+        if c.project == o.arg {
+            is_project = true
+        }
+    }
+    if is_project {
+        for c in snap.ctrs {
+            if c.project == o.arg {
+                let _ = out("── ${c.name} [${c.project}/${c.service}] ──")
+                let text = filter_lines(fetch_logs(snap.rt.socket, c.id, 50), o.grep)
+                if text.len() > 0 {
+                    let _ = out_raw(text)
+                }
+            }
+        }
+        return 0
+    }
+    let text = fetch_logs(snap.rt.socket, o.arg, 100)
+    if text.len() == 0 {
+        eout("plasma: no logs for ${o.arg} (unknown container, or it never wrote any)")
+        return 1
+    }
+    if o.json {
+        let _ = out("{\"container\":${jq(o.arg)},\"grep\":${jq(o.grep)},\"logs\":${jq(filter_lines(text, o.grep))}}")
+        return 0
+    }
+    let shown = filter_lines(text, o.grep)
+    if shown.len() == 0 && o.grep.len() > 0 {
+        let _ = out("(no log lines match '${o.grep}')")
+    } else {
+        let _ = out_raw(shown)
+    }
+    if o.follow {
+        let last = text.clone()
+        loop {
+            if last.len() == 18446744073709551615 {
+                break
+            }
+            let _ = try { std.tasks.sleep(std.time.millis(1000))? } catch { _ => () }
+            let next = fetch_logs(snap.rt.socket, o.arg, 200)
+            if next.len() > last.len() && next.starts_with(last) {
+                let _ = out_raw(filter_lines(next[last.len()..next.len()].clone(), o.grep))
+                last = next
+            } else if next != last && next.len() > 0 {
+                // log rotated or tail window moved: print only unseen tail lines
+                let last_lines = last.lines()
+                let next_lines = next.lines()
+                if next_lines.len() > last_lines.len() {
+                    for i in last_lines.len()..next_lines.len() {
+                        if o.grep.len() == 0 || contains_ci(next_lines[i], o.grep) {
+                            let _ = out(next_lines[i])
+                        }
+                    }
+                }
+                last = next
+            }
+        }
+    }
+    0
+}
+
+fn cmd_reclaim(o: Opts, snap: Snap) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    let plan = reclaim_plan(snap)
+    if o.dry_run {
+        if o.json {
+            let _ = out(plan_json(plan, o.volumes))
+        } else {
+            let _ = out_raw(render_plan(plan, o.volumes))
+            let _ = out("\nDry run only. To execute:  plasma reclaim${if o.volumes { " --volumes" } else { "" }}")
+        }
+        return 0
+    }
+    if plan.items.is_empty() && (!o.volumes || plan.volume_items.is_empty()) {
+        let _ = out("Nothing to reclaim. Disk already tidy — 0 B freed.")
+        return 0
+    }
+    let _ = out_raw(render_plan(plan, o.volumes))
+    if o.volumes && !plan.volume_items.is_empty() {
+        let _ = out("\n⚠ Volumes are INCLUDED. This permanently deletes their data.")
+        let _ = out_raw("Type DELETE VOLUMES to confirm: ")
+        let answer = read_line()
+        if answer != "DELETE VOLUMES" {
+            eout("plasma: volume confirmation did not match — nothing deleted.")
+            return 1
+        }
+    } else if !o.yes {
+        let _ = out_raw("\nDelete the items above (${fmt_bytes(plan.total)})? [y/N] ")
+        let answer = std.text.ascii_lower_str(read_line())
+        if answer != "y" && answer != "yes" {
+            let _ = out("Cancelled — nothing deleted.")
+            return 0
+        }
+    }
+    let (freed, failed, log) = execute_plan(snap.rt.socket, plan, o.volumes)
+    let shown: u64 = 0
+    for line in log {
+        let _ = out("  $line")
+    }
+    // freed counter
+    let steps: u64 = 10
+    for i in 1..=steps {
+        shown = freed * i / steps
+        let _ = out_raw("\r  freed so far: ${fmt_bytes(shown)}   ")
+        let _ = try { std.tasks.sleep(std.time.millis(40))? } catch { _ => () }
+    }
+    let _ = out("\r✓ Reclaimed ${fmt_bytes(freed)}${if failed > 0 { " ($failed item(s) failed — see above)" } else { "" }}")
+    if failed > 0 { 1 } else { 0 }
+}
+
+fn help_text() -> str {
+    "plasma $VERSION — Docker Desktop, minus the desktop.\n\nUSAGE\n  plasma                      keyboard-first dashboard (TUI)\n  plasma doctor               find your runtime (Docker/Podman/Colima/OrbStack)\n  plasma ps                   one-screen cost view: RAM/CPU/disk, ranked\n  plasma df                   same view, disk-first\n  plasma reclaim --dry-run    preview exactly what reclaim would delete\n  plasma reclaim              reclaim (asks first; volumes excluded)\n  plasma reclaim --volumes    also delete unused volumes (typed confirm)\n  plasma ports                host→container port map + duplicates\n  plasma why <container>      why did it die? exit code, OOM, last logs\n  plasma inspect <container>  env, mounts, health, limits, ports\n  plasma exec <container>     shell inside it (bash if present, else sh)\n  plasma exec <container> <command...>   run one command, exit code passes through\n  plasma logs [-f] [--grep TEXT] <name>   logs (container or compose project)\n  plasma start|stop|restart <name|project>\n  plasma rm <name>            remove a stopped container (asks first)\n  plasma mcp                  MCP server on stdio, for AI agents\n  plasma version\n\nTUI KEYS\n  j/k select · e exec shell · i inspect · l logs (/ searches logs)\n  R reclaim preview · p ports · w why · s/x/t start/stop/restart · q quit\n\nFLAGS\n  --json          machine-readable output (every read command)\n  --socket PATH   use this runtime socket instead of auto-detecting\n  --grep TEXT     only log lines containing TEXT (case-insensitive)\n  --yes           skip the reclaim/rm confirmation (never skips volume confirm)\n\nENV\n  PLASMA_SOCKET, DOCKER_HOST=unix://…   socket overrides\n  DOCKER_CONTEXT / ~/.docker/config.json currentContext   honoured\n  (tcp:// and ssh:// DOCKER_HOST are not supported — local socket only)\n\nNo account. No telemetry. Plasma is a dashboard, not a runtime:\nit cannot shrink your Docker VM's RAM — it shows you what your\ncontainers cost and reclaims disk safely, on the runtime you already run.\nExit codes: 0 ok · 1 error · 2 usage · 3 no runtime found"
+}
+
+
+// ---------- inspect ----------
+
+struct Inspect {
+    name: str
+    id: str
+    image: str
+    state: str
+    running: bool
+    pid: i64
+    exit_code: i64
+    oom: bool
+    restarts: i64
+    health: str
+    health_failing: i64
+    health_last: str
+    command: str
+    entrypoint: str
+    env: Vec<str>
+    mounts: Vec<str>
+    restart_policy: str
+    memory_limit: u64
+    nano_cpus: i64
+    network_mode: str
+    privileged: bool
+    readonly_rootfs: bool
+    created: str
+    started: str
+}
+
+// Count elements of the JSON array a cursor points at.
+fn count_elems(cur: std.json.Cursor) -> u64 {
+    let n: u64 = 0
+    loop {
+        let ok = try {
+            let _ = cur.index(n)?
+            true
+        } catch { _ => false }
+        if !ok || n > 10000 {
+            break
+        }
+        n += 1
+    }
+    n
+}
+
+// String list field (Config.Env / Cmd / Entrypoint); [] when absent/null.
+fn cur_str_list(cur: std.json.Cursor, key: str) -> Vec<str> {
+    let list: Vec<str> = []
+    let arr = try { cur.field(key)? } catch { _ => return list }
+    let n = count_elems(arr)
+    for i in 0..n {
+        let v = try { arr.index(i)?.as_str()? } catch { _ => continue }
+        list.push(v)
+    }
+    list
+}
+
+fn fetch_inspect(socket: str, key: str) -> Option<Inspect>
+    needs { std.sys.Unix, std.sys.Net }
+{
+    let resp = try { http_req(socket, "GET", "/containers/${url_escape(key, false)}/json")? }
+        catch { _ => return .None }
+    if resp.status != 200 {
+        return .None
+    }
+    let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
+    let raw_name = cur_str(cur, "Name")
+    let name = if raw_name.starts_with("/") { raw_name[1..raw_name.len()].clone() } else { raw_name }
+    let cfg = try { cur.field("Config")? } catch { _ => cur }
+    let state = try { cur.field("State")? } catch { _ => cur }
+    let host = try { cur.field("HostConfig")? } catch { _ => cur }
+    let health = try { state.field("Health")? } catch { _ => state }
+    let health_status = try { health.str_or("Status", "")? } catch { _ => "" }
+    let health_failing = try { health.i64_or("FailingStreak", 0)? } catch { _ => 0 }
+    let health_last = try {
+        let log = health.field("Log")?
+        let n = count_elems(log)
+        if n == 0 {
+            ""
+        } else {
+            log.index(n - 1)?.str_or("Output", "")?
+        }
+    } catch { _ => "" }
+    let mounts: Vec<str> = []
+    let marr = try { cur.field("Mounts")? } catch { _ => cur }
+    let mn = count_elems(marr)
+    for i in 0..mn {
+        let m = try { marr.index(i)? } catch { _ => continue }
+        let mtype = cur_str(m, "Type")
+        let src = cur_str(m, "Source")
+        let dst = cur_str(m, "Destination")
+        let rw = try { m.bool_or("RW", true)? } catch { _ => true }
+        let mode = cur_str(m, "Mode")
+        let name_m = cur_str(m, "Name")
+        let label = if name_m.len() > 0 && mtype == "volume" {
+            "volume $name_m → $dst"
+        } else {
+            "$mtype $src → $dst"
+        }
+        let mode_note = if mode.len() > 0 && mode != "rw" && mode != "ro" { ", $mode" } else { "" }
+        mounts.push("$label (${if rw { "rw" } else { "ro" }}$mode_note)")
+    }
+    let restart_policy = try {
+        host.field("RestartPolicy")?.str_or("Name", "")?
+    } catch { _ => "" }
+    .Some(Inspect {
+        name,
+        id: cur_str(cur, "Id"),
+        image: try { cfg.str_or("Image", "?")? } catch { _ => "?" },
+        state: try { state.str_or("Status", "?")? } catch { _ => "?" },
+        running: try { state.bool_or("Running", false)? } catch { _ => false },
+        pid: try { state.i64_or("Pid", 0)? } catch { _ => 0 },
+        exit_code: try { state.i64_or("ExitCode", 0)? } catch { _ => 0 },
+        oom: try { state.bool_or("OOMKilled", false)? } catch { _ => false },
+        restarts: cur_i64(cur, "RestartCount"),
+        health: health_status,
+        health_failing,
+        health_last: health_last.trim(),
+        command: std.text.join(cur_str_list(cfg, "Cmd"), " "),
+        entrypoint: std.text.join(cur_str_list(cfg, "Entrypoint"), " "),
+        env: cur_str_list(cfg, "Env"),
+        mounts,
+        restart_policy,
+        memory_limit: try { host.u64_or("Memory", 0)? } catch { _ => 0 },
+        nano_cpus: try { host.i64_or("NanoCpus", 0)? } catch { _ => 0 },
+        network_mode: try { host.str_or("NetworkMode", "")? } catch { _ => "" },
+        privileged: try { host.bool_or("Privileged", false)? } catch { _ => false },
+        readonly_rootfs: try { host.bool_or("ReadonlyRootfs", false)? } catch { _ => false },
+        created: cur_str(cur, "Created"),
+        started: try { state.str_or("StartedAt", "")? } catch { _ => "" },
+    })
+}
+
+fn render_inspect(ins: Inspect, ports: str) -> str {
+    let s = "inspect ${ins.name}\n"
+    s.push("  id:         ${trunc(ins.id, 19)}\n")
+    s.push("  image:      ${ins.image}\n")
+    s.push("  state:      ${ins.state}${if ins.running { " (pid ${ins.pid})" } else { " · exit code ${ins.exit_code} · OOMKilled=${ins.oom}" }} · restarts ${ins.restarts}\n")
+    if ins.health.len() > 0 {
+        s.push("  health:     ${ins.health}${if ins.health_failing > 0 { " (failing streak ${ins.health_failing})" } else { "" }}\n")
+        if ins.health_last.len() > 0 {
+            s.push("              last check: ${trunc(ins.health_last, 100)}\n")
+        }
+    }
+    if ins.entrypoint.len() > 0 {
+        s.push("  entrypoint: ${ins.entrypoint}\n")
+    }
+    if ins.command.len() > 0 {
+        s.push("  command:    ${ins.command}\n")
+    }
+    if ports.len() > 0 {
+        s.push("  ports:      $ports\n")
+    }
+    let limits = ""
+    if ins.memory_limit > 0 {
+        limits.push("memory ${fmt_bytes(ins.memory_limit)}")
+    }
+    if ins.nano_cpus > 0 {
+        if limits.len() > 0 {
+            limits.push(" · ")
+        }
+        limits.push("cpus ${ins.nano_cpus / 1000000000}.${(ins.nano_cpus % 1000000000) / 100000000}")
+    }
+    if limits.len() > 0 {
+        s.push("  limits:     $limits\n")
+    }
+    s.push("  network:    ${if ins.network_mode.len() > 0 { ins.network_mode } else { "default" }} · restart: ${if ins.restart_policy.len() > 0 { ins.restart_policy } else { "no" }}${if ins.privileged { " · PRIVILEGED" } else { "" }}${if ins.readonly_rootfs { " · read-only rootfs" } else { "" }}\n")
+    if ins.created.len() > 0 {
+        s.push("  created:    ${ins.created}\n")
+    }
+    if !ins.mounts.is_empty() {
+        s.push("  mounts:\n")
+        for m in ins.mounts {
+            s.push("    $m\n")
+        }
+    }
+    if !ins.env.is_empty() {
+        s.push("  env:\n")
+        for e in ins.env {
+            s.push("    $e\n")
+        }
+    }
+    s
+}
+
+fn inspect_json(ins: Inspect, ports: str) -> str {
+    let env_json = ""
+    let first = true
+    for e in ins.env {
+        if !first {
+            env_json.push(",")
+        }
+        first = false
+        env_json.push(jq(e))
+    }
+    let mounts_json = ""
+    first = true
+    for m in ins.mounts {
+        if !first {
+            mounts_json.push(",")
+        }
+        first = false
+        mounts_json.push(jq(m))
+    }
+    "{\"name\":${jq(ins.name)},\"id\":${jq(ins.id)},\"image\":${jq(ins.image)},\"state\":${jq(ins.state)},\"running\":${ins.running},\"pid\":${ins.pid},\"exit_code\":${ins.exit_code},\"oom_killed\":${ins.oom},\"restarts\":${ins.restarts},\"health\":${jq(ins.health)},\"health_failing_streak\":${ins.health_failing},\"command\":${jq(ins.command)},\"entrypoint\":${jq(ins.entrypoint)},\"ports\":${jq(ports)},\"restart_policy\":${jq(ins.restart_policy)},\"memory_limit_bytes\":${ins.memory_limit},\"nano_cpus\":${ins.nano_cpus},\"network_mode\":${jq(ins.network_mode)},\"privileged\":${ins.privileged},\"readonly_rootfs\":${ins.readonly_rootfs},\"created\":${jq(ins.created)},\"started_at\":${jq(ins.started)},\"mounts\":[$mounts_json],\"env\":[$env_json]}"
+}
+
+fn ports_for(snap: Snap, key: str) -> str {
+    for c in snap.ctrs {
+        if c.name == key || c.id == key || (key.len() >= 4 && c.id.starts_with(key)) {
+            return c.ports.clone()
+        }
+    }
+    ""
+}

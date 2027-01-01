@@ -1,0 +1,109 @@
+namespace plasma
+
+// ---------- reclaim plan ----------
+
+struct PlanItem {
+    kind: str // container | image | cache | volume
+    id: str
+    label: str
+    bytes: u64
+}
+
+struct Plan {
+    items: Vec<PlanItem>
+    volume_items: Vec<PlanItem>
+    total: u64
+    volume_total: u64
+}
+
+fn reclaim_plan(snap: Snap) -> Plan {
+    let items: Vec<PlanItem> = []
+    let volume_items: Vec<PlanItem> = []
+    let total: u64 = 0
+    let volume_total: u64 = 0
+    for c in snap.ctrs {
+        if c.state != "running" {
+            items.push(PlanItem {
+                kind: "container",
+                id: c.id.clone(),
+                label: "stopped container ${c.name} (${c.image})",
+                bytes: c.size_rw,
+            })
+            total += c.size_rw
+        }
+    }
+    for im in snap.imgs {
+        if im.containers == 0 {
+            let label = if im.dangling {
+                "dangling image ${trunc(im.id, 19)}"
+            } else {
+                "unused image ${im.tags}"
+            }
+            items.push(PlanItem { kind: "image", id: im.id.clone(), label, bytes: im.size })
+            total += im.size
+        }
+    }
+    if snap.build_cache_reclaimable > 0 {
+        items.push(PlanItem {
+            kind: "cache",
+            id: "build-cache",
+            label: "build cache (not in use)",
+            bytes: snap.build_cache_reclaimable,
+        })
+        total += snap.build_cache_reclaimable
+    }
+    for v in snap.vols {
+        if v.refs == 0 {
+            volume_items.push(PlanItem {
+                kind: "volume",
+                id: v.name.clone(),
+                label: "unused volume ${v.name}",
+                bytes: v.size,
+            })
+            volume_total += v.size
+        }
+    }
+    Plan { items, volume_items, total, volume_total }
+}
+
+fn execute_plan(socket: str, plan: Plan, include_volumes: bool) -> (u64, u64, Vec<str>)
+    needs { std.sys.Unix, std.sys.Net }
+{
+    let freed: u64 = 0
+    let failed: u64 = 0
+    let log: Vec<str> = []
+    for item in plan.items {
+        let resp = if item.kind == "container" {
+            try { http_req(socket, "DELETE", "/containers/${url_escape(item.id, false)}?v=false&force=false")? }
+            catch { _ => Resp { status: 0, body: "" } }
+        } else if item.kind == "image" {
+            try { http_req(socket, "DELETE", "/images/${url_escape(item.id, true)}?force=false&noprune=false")? }
+            catch { _ => Resp { status: 0, body: "" } }
+        } else {
+            try { http_req(socket, "POST", "/build/prune")? }
+            catch { _ => Resp { status: 0, body: "" } }
+        }
+        if resp.status >= 200 && resp.status < 300 {
+            freed += item.bytes
+            log.push("removed ${item.label} — ${fmt_bytes(item.bytes)}")
+        } else {
+            failed += 1
+            log.push("FAILED ${item.label} (HTTP ${resp.status})")
+        }
+    }
+    if include_volumes {
+        for item in plan.volume_items {
+            let resp = try { http_req(socket, "DELETE", "/volumes/${url_escape(item.id, false)}")? }
+                catch { _ => Resp { status: 0, body: "" } }
+            if resp.status >= 200 && resp.status < 300 {
+                freed += item.bytes
+                log.push("removed ${item.label} — ${fmt_bytes(item.bytes)}")
+            } else {
+                failed += 1
+                log.push("FAILED ${item.label} (HTTP ${resp.status})")
+            }
+        }
+    }
+    (freed, failed, log)
+}
+

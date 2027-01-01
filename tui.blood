@@ -1,0 +1,415 @@
+namespace plasma
+
+// ---------- TUI ----------
+
+@derive(Copy)
+enum Msg {
+    Refresh,
+    Reclaim,
+    ConfirmReclaim,
+    Ports,
+    Why,
+    Logs,
+    Start,
+    Stop,
+    Restart,
+    Back,
+    Inspect,
+}
+
+struct TuiState {
+    title: str
+    lines: Vec<str>
+    names: Vec<str>
+    sel: u64
+    mode: str
+    socket: str
+    runtime_name: str
+    status: str
+    pending_reclaim: bool
+    mem_hist: Vec<u64>
+    exec_key: str
+    search_mode: bool
+    search_text: str
+    log_key: str
+}
+
+struct TuiOutcome {
+    code: u8
+    exec_key: str
+}
+
+fn tui_refresh(mut s: TuiState) needs { std.sys.Host } {
+    let rt = Runtime {
+        name: s.runtime_name.clone(),
+        socket: s.socket.clone(),
+        version: "",
+        api: "",
+        os: "",
+        arch: "",
+    }
+    // re-probe for version strings
+    let rt2 = probe(Candidate { runtime: rt.name.clone(), socket: rt.socket.clone(), source: "tui" })
+        ?? rt
+    let snap = fetch_snap(rt2)
+    s.mem_hist.push(total_mem(snap))
+    if s.mem_hist.len() > 24 {
+        s.mem_hist = s.mem_hist.slice(s.mem_hist.len() - 24, s.mem_hist.len())
+    }
+    s.title = "${header_line(snap)} · RAM trend ${spark(s.mem_hist.clone())}"
+    s.names = []
+    s.lines = []
+    let ctrs = sorted_ctrs(snap)
+    let max_mem: u64 = 0
+    for c in ctrs {
+        if c.mem > max_mem {
+            max_mem = c.mem
+        }
+    }
+    for i in 0..ctrs.len() {
+        let c = ctrs[i]
+        s.names.push(c.name.clone())
+        let marker = if i == s.sel { "▶" } else { " " }
+        s.lines.push("$marker ${ctr_line(c, max_mem)}")
+        if c.ports.len() > 0 {
+            s.lines.push("      ports: ${c.ports}")
+        }
+    }
+    if ctrs.is_empty() {
+        s.lines.push("(no containers)")
+    }
+    let plan = reclaim_plan(snap)
+    s.lines.push("")
+    s.lines.push("Images: ${snap.imgs.len()} (${fmt_bytes(snap.layers_size)}) · Volumes: ${snap.vols.len()} · Build cache: ${fmt_bytes(snap.build_cache)}")
+    s.lines.push("Reclaimable: ${fmt_bytes(plan.total)} (+${fmt_bytes(plan.volume_total)} unused volumes, excluded) — press R to preview")
+    s.mode = "dashboard"
+    s.pending_reclaim = false
+    if s.sel >= s.names.len() && s.names.len() > 0 {
+        s.sel = s.names.len() - 1
+    }
+}
+
+fn tui_selected(s: TuiState) -> str {
+    if s.sel < s.names.len() {
+        s.names[s.sel].clone()
+    } else {
+        ""
+    }
+}
+
+fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
+    match msg {
+        .Refresh => {
+            // ticker: only auto-refresh the dashboard, never yank the
+            // user out of why/logs/ports/reclaim views
+            if s.mode == "dashboard" {
+                tui_refresh(mut s)
+            }
+        }
+        .Back => {
+            s.status = "refreshed"
+            tui_refresh(mut s)
+        }
+        .Ports => {
+            let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
+            if rt is .Some(r) {
+                let snap = fetch_snap(r)
+                s.lines = ["PORT MAP"]
+                for c in snap.ctrs {
+                    if c.ports.len() > 0 {
+                        s.lines.push("  ${pad_to(trunc(c.name, 22), 22)} ${c.ports} (${c.state})")
+                    }
+                }
+                s.mode = "ports"
+                s.status = "ports — b back, q quit"
+            }
+        }
+        .Why => {
+            let key = tui_selected(s)
+            if key.len() > 0 {
+                if fetch_why(s.socket, key) is .Some(w) {
+                    s.lines = render_why(w).lines()
+                    s.mode = "why"
+                    s.status = "why $key — b back, q quit"
+                }
+            }
+        }
+        .Logs => {
+            let key = tui_selected(s)
+            if key.len() > 0 {
+                s.log_key = key.clone()
+                let text = fetch_logs(s.socket, key, 40)
+                s.lines = ["LOGS $key (last 40) — press / to search"]
+                for line in text.lines() {
+                    s.lines.push(line.clone())
+                }
+                s.mode = "logs"
+                s.status = "logs $key — / search, b back, q quit"
+            }
+        }
+        .Inspect => {
+            let key = tui_selected(s)
+            if key.len() > 0 {
+                if fetch_inspect(s.socket, key) is .Some(ins) {
+                    let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
+                    let ports = if rt is .Some(r) {
+                        ports_for(fetch_snap(r), key)
+                    } else {
+                        ""
+                    }
+                    s.lines = render_inspect(ins, ports).lines()
+                    s.mode = "inspect"
+                    s.status = "inspect $key — e exec shell, b back, q quit"
+                }
+            }
+        }
+        .Reclaim => {
+            let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
+            if rt is .Some(r) {
+                let snap = fetch_snap(r)
+                let plan = reclaim_plan(snap)
+                s.lines = render_plan(plan, false).lines()
+                s.lines.push("")
+                s.lines.push("Volumes are excluded in the TUI. Use `plasma reclaim --volumes` for those.")
+                s.mode = "reclaim"
+                s.pending_reclaim = true
+                s.status = "preview only — press Enter on [Confirm reclaim] to execute, b to cancel"
+            }
+        }
+        .ConfirmReclaim => {
+            if s.pending_reclaim {
+                let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
+                if rt is .Some(r) {
+                    let snap = fetch_snap(r.clone())
+                    let plan = reclaim_plan(snap)
+                    let (freed, failed, log) = execute_plan(r.socket, plan, false)
+                    s.lines = log
+                    s.lines.push("")
+                    s.lines.push("✓ Reclaimed ${fmt_bytes(freed)}${if failed > 0 { " ($failed failed)" } else { "" }}")
+                    s.pending_reclaim = false
+                    s.mode = "reclaimed"
+                    s.status = "done — r refresh, q quit"
+                }
+            }
+        }
+        .Start | .Stop | .Restart => {
+            let key = tui_selected(s)
+            let action = match msg {
+                .Start => "start",
+                .Stop => "stop",
+                _ => "restart",
+            }
+            if key.len() > 0 {
+                let resp = try { http_req(s.socket, "POST", "/containers/${url_escape(key, false)}/$action")? }
+                    catch { _ => Resp { status: 0, body: "" } }
+                s.status = if resp.status >= 200 && resp.status < 300 {
+                    "$action $key: ok"
+                } else {
+                    "$action $key failed (HTTP ${resp.status})"
+                }
+                tui_refresh(mut s)
+            }
+        }
+    }
+}
+
+fn tui_draw(s: TuiState, mut v: tui.View<Msg>) {
+    v.col(tui.Box { padding: .all(1) }) { mut v =>
+        v.text_untrusted(s.title, .{ bold: true })
+        v.text("j/k select · e exec · i inspect · l logs (/ search) · R reclaim · p ports · w why · s/x/t start/stop/restart · b back · q quit", .{ dim: true })
+        for line in s.lines {
+            v.text_untrusted(line, .{})
+        }
+        v.row(tui.Box {}) { mut v =>
+            v.button("refresh", "Refresh", .Refresh)
+            v.button("reclaim", "Reclaim preview", .Reclaim)
+            v.button("confirm", "Confirm reclaim", .ConfirmReclaim)
+            v.button("ports", "Ports", .Ports)
+            v.button("why", "Why?", .Why)
+            v.button("logs", "Logs", .Logs)
+            v.button("inspect", "Inspect", .Inspect)
+            v.button("back", "Back", .Back)
+        }
+        v.text_untrusted(s.status, .{ dim: true })
+    }
+}
+
+fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.Tasks } {
+    let rt_opt = resolve_runtime(o)
+    if rt_opt.is_none() {
+        eout(no_runtime_msg())
+        return TuiOutcome { code: 3, exec_key: "" }
+    }
+    let rt = rt_opt ?? Runtime { name: "", socket: "", version: "", api: "", os: "", arch: "" }
+    let state = TuiState {
+        title: "plasma",
+        lines: [],
+        names: [],
+        sel: 0,
+        mode: "dashboard",
+        socket: rt.socket.clone(),
+        runtime_name: rt.name.clone(),
+        status: "loading…",
+        pending_reclaim: false,
+        mem_hist: [],
+        exec_key: "",
+        search_mode: false,
+        search_text: "",
+        log_key: "",
+    }
+    tui_refresh(mut state)
+    state.status = "live — q quits"
+    let config = tui.RunConfig { title: "plasma", tick_ms: 2000 }
+    let rt_ui = tui.Runtime.new<Msg>(110, 36, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<Msg>(16)
+    defer std.sync.Channel.release(inbox)
+    let sink = inbox.sink()
+    let waker = wake.waker()
+    let status: i32 = 1
+    scope {
+        let ticker = fork {
+            loop {
+                let slept = try { std.tasks.sleep(std.time.millis(2000))? } catch { _ => break }
+                if sink.try_send(Msg.Refresh).is_err() {
+                    break
+                }
+                let _ = waker.wake()
+            }
+            0u8
+        }
+        status = tui.run(
+        mut rt_ui,
+        mut state,
+        config,
+        wake,
+        inbox,
+        { mut s, mut v => tui_draw(s, mut v) },
+        { mut s, move msg =>
+            tui_handle(mut s, msg)
+            .Redraw
+        },
+        { mut s, ev, _ =>
+            if s.search_mode {
+                if tui.matches_chord(tui.chord(27, 0), ev) {
+                    s.search_mode = false
+                    s.status = "search cancelled — b back, q quit"
+                    .Redraw
+                } else if tui.matches_chord(tui.chord(13, 0), ev)
+                    || tui.matches_chord(tui.chord(10, 0), ev) {
+                    s.search_mode = false
+                    let key = s.log_key.clone()
+                    let needle = s.search_text.clone()
+                    let text = fetch_logs(s.socket, key, 200)
+                    let shown = filter_lines(text, needle)
+                    s.lines = ["LOGS $key matching '$needle' (of last 200)"]
+                    if shown.len() == 0 {
+                        s.lines.push("(no lines match)")
+                    }
+                    for line in shown.lines() {
+                        s.lines.push(line.clone())
+                    }
+                    s.mode = "logs"
+                    s.status = "logs $key /$needle — / search again, b back, q quit"
+                    .Redraw
+                } else if tui.matches_chord(tui.chord(127, 0), ev)
+                    || tui.matches_chord(tui.chord(8, 0), ev) {
+                    if s.search_text.len() > 0 {
+                        s.search_text = s.search_text[0..s.search_text.len() - 1].clone()
+                    }
+                    s.status = "/${s.search_text}▌  (Enter filters logs, Esc cancels)"
+                    .Redraw
+                } else {
+                    let typed = ""
+                    let code: u32 = 32
+                    while code < 127 {
+                        if tui.matches_chord(tui.chord(code, 0), ev) {
+                            let b = std.bytes.Bytes.new()
+                            b.push_scalar(code)
+                            typed = b.into_str_lossy()
+                        }
+                        code += 1
+                    }
+                    if typed.len() > 0 {
+                        s.search_text.push(typed.clone())
+                        s.status = "/${s.search_text}▌  (Enter filters logs, Esc cancels)"
+                        .Redraw
+                    } else {
+                        .None
+                    }
+                }
+            } else if tui.matches_chord(tui.chord('q', 0), ev) {
+                .Quit
+            } else if tui.matches_chord(tui.chord('j', 0), ev) {
+                if s.sel + 1 < s.names.len() {
+                    s.sel += 1
+                }
+                tui_refresh(mut s)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('k', 0), ev) {
+                if s.sel > 0 {
+                    s.sel -= 1
+                }
+                tui_refresh(mut s)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('r', 0), ev) {
+                tui_handle(mut s, .Back)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('R', 0), ev) {
+                tui_handle(mut s, .Reclaim)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('p', 0), ev) {
+                tui_handle(mut s, .Ports)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('w', 0), ev) {
+                tui_handle(mut s, .Why)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('l', 0), ev) {
+                tui_handle(mut s, .Logs)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('s', 0), ev) {
+                tui_handle(mut s, .Start)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('x', 0), ev) {
+                tui_handle(mut s, .Stop)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('t', 0), ev) {
+                tui_handle(mut s, .Restart)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('b', 0), ev) {
+                tui_handle(mut s, .Back)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('e', 0), ev) {
+                // Hand the terminal to an interactive exec session;
+                // main re-enters the TUI when the shell exits.
+                let key = tui_selected(s)
+                if key.len() > 0 {
+                    s.exec_key = key
+                    .Quit
+                } else {
+                    .None
+                }
+            } else if tui.matches_chord(tui.chord('i', 0), ev) {
+                tui_handle(mut s, .Inspect)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('/', 0), ev) {
+                if s.mode != "logs" {
+                    tui_handle(mut s, .Logs)
+                }
+                s.search_mode = true
+                s.search_text = ""
+                s.status = "/▌  type to filter logs, Enter applies, Esc cancels"
+                .Redraw
+            } else {
+                .None
+            }
+        },
+        )
+        std.sync.Channel.close(inbox)
+        let _ = std.tasks.Task.join(move ticker)
+        std.sync.Sink.release(move sink)
+    }
+    TuiOutcome { code: if status == 0 { 0 } else { 1 }, exec_key: state.exec_key.clone() }
+}
+

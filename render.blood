@@ -1,0 +1,334 @@
+namespace plasma
+
+// ---------- rendering ----------
+
+fn total_mem(snap: Snap) -> u64 {
+    let t: u64 = 0
+    for c in snap.ctrs {
+        t += c.mem
+    }
+    t
+}
+
+fn total_disk(snap: Snap) -> u64 {
+    let t = snap.layers_size
+    for c in snap.ctrs {
+        t += c.size_rw
+    }
+    for v in snap.vols {
+        t += v.size
+    }
+    t + snap.build_cache
+}
+
+fn header_line(snap: Snap) -> str {
+    let plan = reclaim_plan(snap)
+    let running: u64 = 0
+    for c in snap.ctrs {
+        if c.state == "running" {
+            running += 1
+        }
+    }
+    "plasma — ${snap.rt.name} ${snap.rt.version} (API ${snap.rt.api}) · ${snap.ctrs.len()} containers ($running running) · RAM ${fmt_bytes(total_mem(snap))} · disk ${fmt_bytes(total_disk(snap))} · reclaimable ${fmt_bytes(plan.total)} (+${fmt_bytes(plan.volume_total)} in unused volumes)"
+}
+
+fn mem_bar(mem: u64, max_mem: u64) -> str {
+    if max_mem == 0 || mem == 0 {
+        return "▁▁▁▁▁▁▁▁"
+    }
+    let filled = mem * 8 / max_mem
+    if filled == 0 {
+        filled = 1
+    }
+    let r = ""
+    for i in 0..8 {
+        r.push(if i < filled { "█" } else { "▁" })
+    }
+    r
+}
+
+fn ctr_line(c: Ctr, max_mem: u64) -> str {
+    let state_mark = if c.state == "running" { "●" } else { "○" }
+    let mem = if c.state == "running" { fmt_bytes(c.mem) } else { "—" }
+    let cpu = if c.state == "running" { fmt_pct(c.cpu_x100) } else { "—" }
+    let proj = if c.project.len() > 0 { " [${c.project}]" } else { "" }
+    "$state_mark ${pad_to(trunc(c.name, 22), 22)} ${pad_to(trunc(c.image, 26), 26)} ${pad_to(c.state, 8)} RAM ${pad_to(mem, 9)} CPU ${pad_to(cpu, 6)} disk ${pad_to(fmt_bytes(c.size_rw), 9)} ${mem_bar(c.mem, max_mem)}$proj"
+}
+
+fn sorted_ctrs(snap: Snap) -> Vec<Ctr> {
+    let list: Vec<Ctr> = []
+    for c in snap.ctrs {
+        list.push(c.clone())
+    }
+    list.sort_by { a, b =>
+        match b.mem.cmp(a.mem) {
+            .Equal => b.size_rw.cmp(a.size_rw),
+            other => other,
+        }
+    }
+    list
+}
+
+fn render_dashboard(snap: Snap) -> str {
+    let s = ""
+    s.push(header_line(snap))
+    s.push("\n")
+    s.push("─".clone())
+    s.push("\nCONTAINERS (by RAM)\n")
+    let ctrs = sorted_ctrs(snap)
+    if ctrs.is_empty() {
+        s.push("  (none — start one with your usual docker/podman command)\n")
+    }
+    let max_mem: u64 = 0
+    for c in ctrs {
+        if c.mem > max_mem {
+            max_mem = c.mem
+        }
+    }
+    for c in ctrs {
+        s.push("  ${ctr_line(c, max_mem)}\n")
+        if c.ports.len() > 0 {
+            s.push("      ports: ${c.ports}\n")
+        }
+        if c.state != "running" {
+            s.push("      ${c.status} — run: plasma why ${c.name}\n")
+        }
+    }
+    // compose groups
+    let projects: Vec<str> = []
+    for c in snap.ctrs {
+        if c.project.len() > 0 && !projects.contains(c.project) {
+            projects.push(c.project.clone())
+        }
+    }
+    if !projects.is_empty() {
+        s.push("\nCOMPOSE PROJECTS\n")
+        for p in projects {
+            let names: Vec<str> = []
+            let mem: u64 = 0
+            let disk: u64 = 0
+            for c in snap.ctrs {
+                if c.project == p {
+                    names.push("${c.service} (${c.state})")
+                    mem += c.mem
+                    disk += c.size_rw
+                }
+            }
+            s.push("  ${pad_to(p, 22)} ${std.text.join(names, ", ")} · RAM ${fmt_bytes(mem)} · disk ${fmt_bytes(disk)}\n")
+        }
+    }
+    s.push("\nIMAGES (by size)\n")
+    let imgs: Vec<Img> = []
+    for im in snap.imgs {
+        imgs.push(im.clone())
+    }
+    imgs.sort_by { a, b => b.size.cmp(a.size) }
+    for im in imgs {
+        let tag = if im.dangling { "<dangling>" } else { im.tags.clone() }
+        let use_note = if im.containers == 0 { "unused" } else { "${im.containers} container(s)" }
+        s.push("  ${pad_to(trunc(tag, 34), 34)} ${pad_to(fmt_bytes(im.size), 10)} $use_note\n")
+    }
+    s.push("\nVOLUMES (by size)\n")
+    let vols: Vec<Vol> = []
+    for v in snap.vols {
+        vols.push(v.clone())
+    }
+    vols.sort_by { a, b => b.size.cmp(a.size) }
+    if vols.is_empty() {
+        s.push("  (none)\n")
+    }
+    for v in vols {
+        let sz = if v.size_known { fmt_bytes(v.size) } else { "size unknown" }
+        let refs = if v.refs < 0 { "refs unknown" } else if v.refs == 0 { "UNUSED" } else { "${v.refs} ref(s)" }
+        s.push("  ${pad_to(trunc(v.name, 34), 34)} ${pad_to(sz, 10)} $refs\n")
+    }
+    if snap.build_cache > 0 {
+        s.push("\nBUILD CACHE  ${fmt_bytes(snap.build_cache)} (${fmt_bytes(snap.build_cache_reclaimable)} reclaimable)\n")
+    }
+    let plan = reclaim_plan(snap)
+    s.push("\nReclaimable now: ${fmt_bytes(plan.total)} — preview exactly what would go:  plasma reclaim --dry-run\n")
+    s
+}
+
+fn snap_json(snap: Snap) -> str {
+    let plan = reclaim_plan(snap)
+    let s = "{"
+    s.push("\"runtime\":${jq(snap.rt.name)},\"socket\":${jq(snap.rt.socket)},")
+    s.push("\"version\":${jq(snap.rt.version)},\"api\":${jq(snap.rt.api)},")
+    s.push("\"total_ram_bytes\":${total_mem(snap)},\"total_disk_bytes\":${total_disk(snap)},")
+    s.push("\"reclaimable_bytes\":${plan.total},\"reclaimable_volume_bytes\":${plan.volume_total},")
+    s.push("\"containers\":[")
+    let first = true
+    for c in sorted_ctrs(snap) {
+        if !first {
+            s.push(",")
+        }
+        first = false
+        s.push("{\"id\":${jq(c.id)},\"name\":${jq(c.name)},\"image\":${jq(c.image)},")
+        s.push("\"state\":${jq(c.state)},\"status\":${jq(c.status)},\"project\":${jq(c.project)},")
+        s.push("\"service\":${jq(c.service)},\"ram_bytes\":${c.mem},\"ram_limit_bytes\":${c.mem_limit},")
+        s.push("\"cpu_percent_x100\":${c.cpu_x100},\"disk_bytes\":${c.size_rw},\"ports\":${jq(c.ports)}}")
+    }
+    s.push("],\"images\":[")
+    first = true
+    for im in snap.imgs {
+        if !first {
+            s.push(",")
+        }
+        first = false
+        s.push("{\"id\":${jq(im.id)},\"tags\":${jq(im.tags)},\"size_bytes\":${im.size},\"containers\":${im.containers},\"dangling\":${im.dangling}}")
+    }
+    s.push("],\"volumes\":[")
+    first = true
+    for v in snap.vols {
+        if !first {
+            s.push(",")
+        }
+        first = false
+        s.push("{\"name\":${jq(v.name)},\"driver\":${jq(v.driver)},\"size_bytes\":${v.size},\"size_known\":${v.size_known},\"refs\":${v.refs}}")
+    }
+    s.push("],\"build_cache_bytes\":${snap.build_cache},\"build_cache_reclaimable_bytes\":${snap.build_cache_reclaimable}}")
+    s
+}
+
+fn plan_json(plan: Plan, include_volumes: bool) -> str {
+    let s = "{\"dry_run\":true,\"total_bytes\":${plan.total},\"volume_total_bytes\":${plan.volume_total},\"include_volumes\":$include_volumes,\"items\":["
+    let first = true
+    for item in plan.items {
+        if !first {
+            s.push(",")
+        }
+        first = false
+        s.push("{\"kind\":${jq(item.kind)},\"id\":${jq(item.id)},\"label\":${jq(item.label)},\"bytes\":${item.bytes}}")
+    }
+    s.push("],\"volume_items\":[")
+    first = true
+    for item in plan.volume_items {
+        if !first {
+            s.push(",")
+        }
+        first = false
+        s.push("{\"kind\":${jq(item.kind)},\"id\":${jq(item.id)},\"label\":${jq(item.label)},\"bytes\":${item.bytes}}")
+    }
+    s.push("]}")
+    s
+}
+
+fn render_plan(plan: Plan, include_volumes: bool) -> str {
+    let s = "Reclaim preview — nothing has been deleted yet.\n"
+    if plan.items.is_empty() {
+        s.push("  Nothing reclaimable outside volumes. Your disk is already tidy.\n")
+    }
+    for item in plan.items {
+        s.push("  ${pad_to(fmt_bytes(item.bytes), 10)}  ${item.label}\n")
+    }
+    s.push("  ${pad_to(fmt_bytes(plan.total), 10)}  TOTAL (containers + images + build cache)\n")
+    if !plan.volume_items.is_empty() {
+        s.push("\nUnused volumes — NOT included unless you explicitly opt in.\n")
+        s.push("Volumes often hold the only copy of a database. Plasma never deletes\n")
+        s.push("a volume unless you tick it here.\n")
+        for item in plan.volume_items {
+            s.push("  ${pad_to(fmt_bytes(item.bytes), 10)}  ${item.label}\n")
+        }
+        s.push("  ${pad_to(fmt_bytes(plan.volume_total), 10)}  TOTAL volumes ${if include_volumes { "(INCLUDED — you opted in)" } else { "(excluded)" }}\n")
+    }
+    s
+}
+
+// ---------- why did it die ----------
+
+fn explain_exit(exit_code: i64, oom: bool, logs: str) -> str {
+    if oom {
+        return "Killed by the kernel's out-of-memory killer (OOMKilled=true). The container asked for more RAM than the machine (or its limit) could give. Raise the memory limit, shrink the workload, or check for a leak in the last log lines."
+    }
+    if exit_code == 0 {
+        return "Exited cleanly (code 0). It finished its job or received a graceful shutdown signal. Nothing crashed."
+    }
+    if exit_code == 137 {
+        return "Exit 137 = SIGKILL (128+9). Usually the OOM killer or `docker kill`. Check memory first."
+    }
+    if exit_code == 143 {
+        return "Exit 143 = SIGTERM (128+15). Something asked it to stop: `docker stop`, a compose down, or an orchestrator reschedule."
+    }
+    if exit_code == 139 {
+        return "Exit 139 = SIGSEGV (128+11). The process segfaulted — a native crash in the app or its libraries."
+    }
+    if exit_code == 127 {
+        return "Exit 127 = command not found. The entrypoint/command does not exist inside the image (wrong path, or a shell script with Windows CRLF line endings)."
+    }
+    if exit_code == 126 {
+        return "Exit 126 = found but not executable. Check the file's execute permission and shebang line."
+    }
+    if exit_code == 1 {
+        if contains_ci(logs, "out of memory") || contains_ci(logs, "OOM") {
+            return "Exit 1 with out-of-memory in the logs: the app itself ran out of memory (often GPU/CUDA or a heap limit) and gave up. The last log lines below name the allocation that failed."
+        }
+        return "Exit 1 = the application reported an error and quit. The last log lines below are the evidence — read from the bottom up."
+    }
+    "Exit code $exit_code. The last log lines below are the best evidence; the code itself is application-defined."
+}
+
+struct Why {
+    name: str
+    image: str
+    state: str
+    exit_code: i64
+    oom: bool
+    restarts: i64
+    finished: str
+    explanation: str
+    logs: str
+}
+
+fn fetch_why(socket: str, key: str) -> Option<Why> needs { std.sys.Unix, std.sys.Net } {
+    let resp = try { http_req(socket, "GET", "/containers/${url_escape(key, false)}/json")? } catch { _ => return .None }
+    if resp.status != 200 {
+        return .None
+    }
+    let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
+    let raw_name = cur_str(cur, "Name")
+    let name = if raw_name.starts_with("/") { raw_name[1..raw_name.len()].clone() } else { raw_name }
+    let image = try { cur.field("Config")?.str_or("Image", "?")? } catch { _ => "?" }
+    let state = try { cur.field("State")?.str_or("Status", "?")? } catch { _ => "?" }
+    let exit_code = try { cur.field("State")?.i64_or("ExitCode", 0)? } catch { _ => 0 }
+    let oom = try { cur.field("State")?.bool_or("OOMKilled", false)? } catch { _ => false }
+    let finished = try { cur.field("State")?.str_or("FinishedAt", "")? } catch { _ => "" }
+    let restarts = cur_i64(cur, "RestartCount")
+    let log_resp = try {
+        http_req(socket, "GET", "/containers/${url_escape(key, false)}/logs?stdout=1&stderr=1&tail=20")?
+    } catch { _ => Resp { status: 0, body: "" } }
+    let logs = if log_resp.status == 200 { demux_logs(log_resp.body) } else { "" }
+    .Some(Why {
+        name,
+        image,
+        state,
+        exit_code,
+        oom,
+        restarts,
+        finished,
+        explanation: explain_exit(exit_code, oom, logs),
+        logs,
+    })
+}
+
+fn render_why(w: Why) -> str {
+    let s = "why did ${w.name} die?\n"
+    s.push("  image:      ${w.image}\n")
+    s.push("  state:      ${w.state} · exit code ${w.exit_code} · OOMKilled=${w.oom} · restarts ${w.restarts}\n")
+    if w.finished.len() > 0 && !w.finished.starts_with("0001") {
+        s.push("  finished:   ${w.finished}\n")
+    }
+    s.push("\n  ${w.explanation}\n")
+    if w.logs.len() > 0 {
+        s.push("\n  last log lines:\n")
+        for line in w.logs.lines() {
+            s.push("    $line\n")
+        }
+    }
+    s
+}
+
+fn why_json(w: Why) -> str {
+    "{\"name\":${jq(w.name)},\"image\":${jq(w.image)},\"state\":${jq(w.state)},\"exit_code\":${w.exit_code},\"oom_killed\":${w.oom},\"restarts\":${w.restarts},\"finished_at\":${jq(w.finished)},\"explanation\":${jq(w.explanation)},\"logs\":${jq(w.logs)}}"
+}
+

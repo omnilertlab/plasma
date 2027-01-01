@@ -188,10 +188,37 @@ def handle(method, path, query):
         st = INSPECT_STATE.get(name, {"Status": c["State"], "Running": c["State"] == "running",
                                       "ExitCode": 0, "OOMKilled": False, "RestartCount": 0,
                                       "FinishedAt": "0001-01-01T00:00:00Z", "StartedAt": "2026-12-28T00:00:00Z"})
+        health = {}
+        if name == "shop-web":
+            health = {"Health": {"Status": "healthy", "FailingStreak": 0,
+                      "Log": [{"Start": "2027-01-01T00:00:00Z", "End": "2027-01-01T00:00:01Z",
+                               "ExitCode": 0, "Output": "HTTP/1.1 200 OK"}]}}
+        elif name == "shop-db":
+            health = {"Health": {"Status": "unhealthy", "FailingStreak": 3,
+                      "Log": [{"Start": "2027-01-01T00:00:00Z", "End": "2027-01-01T00:00:01Z",
+                               "ExitCode": 1, "Output": "pg_isready: no response"}]}}
+        mounts = []
+        if name == "shop-db":
+            mounts = [{"Type": "volume", "Name": "shop_pgdata",
+                       "Source": "/var/lib/docker/volumes/shop_pgdata/_data",
+                       "Destination": "/var/lib/postgresql/data", "Mode": "rw", "RW": True},
+                      {"Type": "bind", "Source": "/srv/shop/config",
+                       "Destination": "/etc/shop", "Mode": "ro", "RW": False}]
         return j({"Id": c["Id"], "Name": c["Names"][0], "Image": c["ImageID"],
-                  "Config": {"Image": c["Image"], "Labels": c["Labels"]},
-                  "State": dict(st, Pid=1234 if st["Running"] else 0, Error=""),
+                  "Created": "2026-12-28T10:00:00Z",
+                  "Config": {"Image": c["Image"], "Labels": c["Labels"],
+                             "Env": ["PATH=/usr/local/bin:/usr/bin", "APP_ENV=production",
+                                     "TZ=Europe/London"],
+                             "Cmd": ["serve", "--port", "3000"],
+                             "Entrypoint": ["/entrypoint.sh"]},
+                  "State": dict(st, Pid=1234 if st["Running"] else 0, Error="", **health),
                   "RestartCount": st.get("RestartCount", 0),
+                  "HostConfig": {"RestartPolicy": {"Name": "unless-stopped"},
+                                 "Memory": 512 * MB if name == "cache" else 0,
+                                 "NanoCpus": 1500000000 if name == "shop-api" else 0,
+                                 "NetworkMode": "bridge", "Privileged": False,
+                                 "ReadonlyRootfs": name == "shop-web"},
+                  "Mounts": mounts,
                   "NetworkSettings": {"Ports": {}}})
     m = re.match(r"^/containers/([^/]+)/logs$", path)
     if m:
@@ -265,9 +292,86 @@ def handle(method, path, query):
             freed = sum(v["UsageData"]["Size"] for v in dead)
             STATE["volumes"] = [v for v in STATE["volumes"] if v["UsageData"]["RefCount"] != 0]
         return j({"VolumesDeleted": [v["Name"] for v in dead], "SpaceReclaimed": freed})
+    m = re.match(r"^/containers/([^/]+)/exec$", path)
+    if m and method == "POST":
+        c = find_ctr(m.group(1))
+        if not c:
+            return j({"message": "No such container"}, 404)
+        if c["State"] != "running":
+            return j({"message": f"Container {c['Id'][:12]} is not running"}, 409)
+        return ("EXEC_CREATE", c, None, False)
+    m = re.match(r"^/exec/([^/]+)/json$", path)
+    if m:
+        ex = EXECS.get(m.group(1))
+        if not ex:
+            return j({"message": "No such exec"}, 404)
+        return j({"Id": m.group(1), "Running": ex["running"],
+                  "ExitCode": ex["exit_code"], "ProcessConfig": {"tty": ex["tty"]}})
+    m = re.match(r"^/exec/([^/]+)/resize$", path)
+    if m and method == "POST":
+        ex = EXECS.get(m.group(1))
+        if ex:
+            ex["resize"] = query
+        return j({})
     return j({"message": f"fake-docker: no route {method} {path}"}, 404)
 
+EXECS = {}
+EXEC_SEQ = [0]
+# Which fixture containers have bash (others are sh-only, like Alpine).
+HAS_BASH = {"shop-web", "shop-api", "shop-db"}
+
+def frame(stream, payload):
+    return struct.pack(">BxxxI", stream, len(payload)) + payload
+
+def run_fake_command(ctr_name, cmd):
+    """Returns (exit_code, stdout_text, stderr_text) for a non-shell exec."""
+    if len(cmd) >= 3 and cmd[1] == "-c":
+        script = cmd[2]
+        if "command -v bash" in script:
+            shell = "/bin/bash" if ctr_name in HAS_BASH else "/bin/sh"
+            return 0, shell + "\n", ""
+        out, code = "", 0
+        for part in script.split(";"):
+            part = part.strip()
+            if part.startswith("echo "):
+                out += part[5:].strip("\"'") + "\n"
+            elif part.startswith("exit "):
+                code = int(part[5:] or 0)
+            elif part == "pwd":
+                out += "/\n"
+        return code, out, ""
+    if not cmd:
+        return 0, "", ""
+    prog, args = cmd[0].rsplit("/", 1)[-1], cmd[1:]
+    if prog == "echo":
+        return 0, " ".join(args) + "\n", ""
+    if prog == "pwd":
+        return 0, "/\n", ""
+    if prog == "whoami":
+        return 0, "root\n", ""
+    if prog == "id":
+        return 0, "uid=0(root) gid=0(root) groups=0(root)\n", ""
+    if prog == "hostname":
+        return 0, ctr_name + "\n", ""
+    if prog == "env":
+        return 0, "PATH=/usr/local/bin:/usr/bin\nAPP_ENV=production\n", ""
+    if prog == "true":
+        return 0, "", ""
+    if prog == "false":
+        return 1, "", ""
+    if prog == "exit":
+        return (int(args[0]) if args else 0), "", ""
+    return 127, "", f"{prog}: executable file not found in $PATH\n"
+
+
 REASONS = {200: "OK", 204: "No Content", 404: "Not Found", 500: "Internal Server Error"}
+
+def log_request(method, target):
+    log_path = os.environ.get("FAKE_DOCKER_LOG")
+    if log_path:
+        with LOCK:
+            with open(log_path, "a") as fh:
+                fh.write(f"{method} {target}\n")
 
 def serve_conn(conn):
     try:
@@ -277,25 +381,125 @@ def serve_conn(conn):
             if not chunk:
                 return
             data += chunk
-        head = data.split(b"\r\n\r\n")[0].decode(errors="replace")
+        head, _, rest = data.partition(b"\r\n\r\n")
+        head = head.decode(errors="replace")
         parts = head.split("\r\n")[0].split(" ")
         method, target = parts[0], parts[1] if len(parts) > 1 else "/"
         path, _, query = target.partition("?")
-        # strip API version prefix /v1.47/...
         path = re.sub(r"^/v\d+\.\d+", "", path)
-        status, ctype, body, chunked = handle(method, path, query)
-        if chunked and body:
+        log_request(method, target)
+        # request body (exec create/start)
+        body = rest
+        m_len = re.search(r"content-length:\s*(\d+)", head, re.I)
+        want = int(m_len.group(1)) if m_len else 0
+        while len(body) < want:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            body += chunk
+        # exec start: hijack the connection as the TTY stream
+        m = re.match(r"^/exec/([^/]+)/start$", path)
+        if m and method == "POST":
+            ex = EXECS.get(m.group(1))
+            if not ex:
+                payload = json.dumps({"message": "No such exec"}).encode()
+                conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\n"
+                             b"Content-Length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload)
+                return
+            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\n"
+                         b"Connection: Upgrade\r\nUpgrade: tcp\r\n"
+                         b"Content-Type: application/vnd.docker.raw-stream\r\n\r\n")
+            serve_exec(conn, ex, body[want:])
+            return
+        status, ctype, payload, chunked = handle(method, path, query)
+        if status == "EXEC_CREATE":
+            ctr = ctype
+            try:
+                spec = json.loads(body[:want] or b"{}")
+            except Exception:
+                spec = {}
+            with LOCK:
+                EXEC_SEQ[0] += 1
+                exec_id = f"exec{EXEC_SEQ[0]:04d}" + "f" * 56
+                EXECS[exec_id] = {"ctr": ctr["Names"][0][1:], "cmd": spec.get("Cmd") or [],
+                                  "tty": bool(spec.get("Tty")), "running": True,
+                                  "exit_code": None, "resize": ""}
+            payload = json.dumps({"Id": exec_id}).encode()
+            conn.sendall(b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n"
+                         b"Content-Length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload)
+            return
+        if chunked and payload:
             conn.sendall(f"HTTP/1.1 {status} {REASONS.get(status,'')}\r\nContent-Type: {ctype}\r\n"
                          "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n".encode())
-            for i in range(0, len(body), 8192):
-                part = body[i:i + 8192]
+            for i in range(0, len(payload), 8192):
+                part = payload[i:i + 8192]
                 conn.sendall(f"{len(part):x}\r\n".encode() + part + b"\r\n")
             conn.sendall(b"0\r\n\r\n")
         else:
             conn.sendall(f"HTTP/1.1 {status} {REASONS.get(status,'')}\r\nContent-Type: {ctype}\r\n"
-                         f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+                         f"Content-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode() + payload)
     finally:
         conn.close()
+
+def serve_exec(conn, ex, initial):
+    """Tiny fake shell / command runner over the hijacked stream."""
+    cmd, tty = ex["cmd"], ex["tty"]
+    is_shell = len(cmd) == 1 and cmd[0].rsplit("/", 1)[-1] in ("sh", "bash", "ash")
+    try:
+        if not is_shell:
+            if cmd and cmd[0].rsplit("/", 1)[-1] == "cat":
+                data = initial
+                while True:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                ex["exit_code"] = 0
+                conn.sendall(data if tty else frame(1, data))
+            else:
+                code, out, err = run_fake_command(ex["ctr"], cmd)
+                ex["exit_code"] = code
+                if tty:
+                    conn.sendall((out + err).replace("\n", "\r\n").encode())
+                else:
+                    if out:
+                        conn.sendall(frame(1, out.encode()))
+                    if err:
+                        conn.sendall(frame(2, err.encode()))
+            return
+        # interactive shell: prompt, echo input, run line commands
+        prompt = b"bash-5.2# " if cmd[0].endswith("bash") else b"/ # "
+        conn.sendall(prompt if tty else frame(1, prompt))
+        buf = initial
+        while True:
+            while b"\n" not in buf and b"\r" not in buf:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    ex["exit_code"] = 0
+                    return
+                if tty:
+                    conn.sendall(chunk.replace(b"\r", b"\r\n"))  # tty echo
+                buf += chunk
+            parts = re.split(rb"[\r\n]", buf, maxsplit=1)
+            line, buf = parts[0], (parts[1] if len(parts) > 1 else b"")
+            text = line.decode(errors="replace").strip()
+            if text.startswith("exit"):
+                rest = text[4:].strip()
+                ex["exit_code"] = int(rest) if rest.isdigit() else 0
+                conn.sendall(b"logout\r\n" if tty else frame(1, b"logout\n"))
+                return
+            if text:
+                code, out, err = run_fake_command(ex["ctr"], text.split())
+                payload = (out + err).replace("\n", "\r\n").encode()
+                conn.sendall(payload if tty else frame(1, (out + err).encode()))
+            conn.sendall(prompt if tty else frame(1, prompt))
+    except (BrokenPipeError, ConnectionResetError):
+        if ex["exit_code"] is None:
+            ex["exit_code"] = 0
+    finally:
+        ex["running"] = False
+        if ex["exit_code"] is None:
+            ex["exit_code"] = 0
 
 def serve(sock):
     while True:

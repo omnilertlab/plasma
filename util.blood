@@ -1,0 +1,174 @@
+namespace plasma
+
+// ---------- small helpers ----------
+
+fn out(s: str) needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out(s)?
+        std.sys.Stdio.write_out("\n")?
+    } catch { _ => () }
+}
+
+fn out_raw(s: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(s)? } catch { _ => () }
+}
+
+fn eout(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+// Human bytes, decimal (GB = 1e9) to match `docker system df`.
+fn fmt_bytes(n: u64) -> str {
+    if n < 1000 {
+        "$n B"
+    } else if n < 1000000 {
+        let v = (n * 10 + 500) / 1000
+        "${v / 10}.${v % 10} kB"
+    } else if n < 1000000000 {
+        let v = (n * 10 + 500) / 1000000
+        "${v / 10}.${v % 10} MB"
+    } else if n < 1000000000000 {
+        let v = (n * 100 + 500000000) / 1000000000
+        "${v / 100}.${pad2(v % 100)} GB"
+    } else {
+        let v = (n * 100 + 500000000) / 1000000000000
+        "${v / 100}.${pad2(v % 100)} TB"
+    }
+}
+
+fn pad2(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+// percent x100 -> "12.4%"
+fn fmt_pct(x100: u64) -> str {
+    "${x100 / 100}.${(x100 % 100) / 10}%"
+}
+
+fn pad_to(s: str, w: u64) -> str {
+    let r = s.clone()
+    while r.len() < w {
+        r.push(" ")
+    }
+    r
+}
+
+fn trunc(s: str, w: u64) -> str {
+    if s.len() <= w {
+        s.clone()
+    } else if w <= 1 {
+        s[0..w].clone()
+    } else {
+        let cut = s.floor_char_boundary(w - 1)
+        let r = s[0..cut].clone()
+        r.push("…")
+        r
+    }
+}
+
+fn json_escape(s: str) -> str {
+    let r = ""
+    for c in s.chars() {
+        let u: u32 = c
+        if u == 34 {
+            r.push("\\\"")
+        } else if u == 92 {
+            r.push("\\\\")
+        } else if u == 10 {
+            r.push("\\n")
+        } else if u == 13 {
+            r.push("\\r")
+        } else if u == 9 {
+            r.push("\\t")
+        } else if u < 32 {
+            r.push(" ")
+        } else {
+            let b = std.bytes.Bytes.new()
+            b.push_scalar(u)
+            r.push(b.into_str_lossy())
+        }
+    }
+    r
+}
+
+fn jq(s: str) -> str {
+    "\"${json_escape(s)}\""
+}
+
+fn contains_ci(hay: str, needle: str) -> bool {
+    std.text.ascii_lower_str(hay).contains(std.text.ascii_lower_str(needle))
+}
+
+fn spark(vals: Vec<u64>) -> str {
+    if vals.is_empty() {
+        return "—"
+    }
+    let blocks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    let max: u64 = 1
+    for v in vals {
+        if v > max {
+            max = v
+        }
+    }
+    let r = ""
+    for v in vals {
+        let i = v * 7 / max
+        r.push(blocks[i])
+    }
+    r
+}
+
+
+// Percent-encode a container/image/volume key for use as one URL path
+// segment. Anything outside the unreserved set becomes %XX, so a hostile
+// or accidental key can never smuggle extra path segments or a query
+// string into a daemon request. `keep_colon` is for image IDs
+// (sha256:…) where Docker expects the colon.
+fn url_escape(s: str, keep_colon: bool) -> str {
+    let hex = "0123456789ABCDEF"
+    let r = ""
+    for b in std.bytes.of_str(s) {
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126
+            || (keep_colon && b == 58)
+        if ok {
+            r.push_byte(b)
+        } else {
+            r.push("%")
+            r.push_byte(hex.byte((b / 16).to_u64()))
+            r.push_byte(hex.byte((b % 16).to_u64()))
+        }
+    }
+    r
+}
+
+// A user-supplied container key must be a plain name/ID. Reject path
+// separators, query/fragment markers, whitespace and control characters
+// outright (defence in depth on top of url_escape).
+fn valid_key(s: str) -> bool {
+    if s.len() == 0 || s.len() > 255 {
+        return false
+    }
+    for b in std.bytes.of_str(s) {
+        if b <= 32 || b == 47 || b == 63 || b == 35 || b == 92 || b == 127 {
+            return false
+        }
+    }
+    true
+}
+
+// Keep only lines containing `needle` (case-insensitive). Empty needle
+// keeps everything.
+fn filter_lines(text: str, needle: str) -> str {
+    if needle.len() == 0 {
+        return text.clone()
+    }
+    let r = ""
+    for line in text.lines() {
+        if contains_ci(line, needle) {
+            r.push(line.clone())
+            r.push("\n")
+        }
+    }
+    r
+}

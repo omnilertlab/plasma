@@ -1,0 +1,493 @@
+namespace plasma
+
+// ---------- interactive container exec ----------
+//
+// Docker/Podman exec over the Unix socket:
+//   POST /containers/{id}/exec   -> {"Id": "..."}
+//   POST /exec/{id}/start        -> 101 Switching Protocols, then the
+//                                   connection is the raw TTY stream
+//   POST /exec/{id}/resize?h=&w= -> follow terminal size
+//   GET  /exec/{id}/json         -> {"ExitCode": n, "Running": bool}
+//
+// With a TTY the stream is raw bytes both ways; without one it is
+// Docker's multiplexed frame format (8-byte headers), which we demux.
+// The local terminal is put in raw mode (termios via FFI — the only
+// FFI in Plasma, three libc calls plus ioctl for window size) and
+// always restored, as are stdin's file-status flags.
+
+extern service TermSys {
+    fn tcgetattr(fd: i32, @ptr mut buf: [u8]) -> i32 = "tcgetattr"
+    fn tcsetattr(fd: i32, act: i32, @ptr buf: [u8]) -> i32 = "tcsetattr"
+    fn cfmakeraw(@ptr mut buf: [u8]) = "cfmakeraw"
+    fn ioctl(fd: i32, request: u64, @ptr mut buf: [u8]) -> i32 = "ioctl"
+}
+
+fn term_size() -> (u64, u64) needs { TermSys } {
+    // TIOCGWINSZ; struct winsize { u16 rows, cols, xpixel, ypixel }
+    let req: u64 = match std.os.target() {
+        .MacOs => 1074295912,
+        _ => 21523,
+    }
+    let buf: Vec<u8> = Vec.filled(8, 0u8)
+    for fd in [1i32, 0, 2] {
+        let rc = TermSys.ioctl(fd, req, mut buf[0..8])
+        if rc == 0 {
+            let rows = buf[0].to_u64() + buf[1].to_u64() * 256
+            let cols = buf[2].to_u64() + buf[3].to_u64() * 256
+            if rows > 0 && cols > 0 {
+                return (rows, cols)
+            }
+        }
+    }
+    (24, 80)
+}
+
+fn exec_create(socket: str, key: str, cmd: Vec<str>, tty: bool) -> (str, str)
+    needs { std.sys.Unix, std.sys.Net }
+{
+    let cmd_json = ""
+    let first = true
+    for part in cmd {
+        if !first {
+            cmd_json.push(",")
+        }
+        first = false
+        cmd_json.push(jq(part))
+    }
+    let body = "{\"AttachStdin\":true,\"AttachStdout\":true,\"AttachStderr\":true,\"Tty\":$tty,\"Cmd\":[$cmd_json]}"
+    let resp = try {
+        http_req_body(socket, "POST", "/containers/${url_escape(key, false)}/exec", body)?
+    } catch { _ => return ("", "could not reach the runtime socket") }
+    if resp.status != 201 && resp.status != 200 {
+        return ("", "exec create failed (HTTP ${resp.status}): ${resp.body}")
+    }
+    let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
+    let id = try { cur.str_or("Id", "")? } catch { _ => "" }
+    if id.len() == 0 {
+        return ("", "exec create returned no Id: ${resp.body}")
+    }
+    (id, "")
+}
+
+// Start an exec and hijack the connection. Returns the socket fd plus
+// any stream bytes that arrived with the response headers.
+fn exec_start(socket: str, exec_id: str, tty: bool) -> (Option<std.os.Fd>, Vec<u8>, str)
+    needs { std.sys.Unix, std.sys.Net }
+{
+    let empty: Vec<u8> = []
+    let fd = try { std.sys.Unix.connect(socket)? } catch {
+        _ => return (.None, empty, "could not connect to the runtime socket")
+    }
+    let body = "{\"Detach\":false,\"Tty\":$tty}"
+    let req = "POST /exec/${url_escape(exec_id, false)}/start HTTP/1.1\r\nHost: docker\r\nUser-Agent: plasma/$VERSION\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body"
+    let sent = try {
+        std.sys.Net.send(fd, std.bytes.of_str(req))?
+        true
+    } catch { _ => false }
+    if !sent {
+        std.sys.Net.close_quiet(move fd)
+        return (.None, empty, "could not send exec start request")
+    }
+    // Read response headers; bytes after \r\n\r\n are stream data.
+    let raw: Vec<u8> = []
+    let head_end: u64 = 0
+    let status: u64 = 0
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = try { std.sys.Net.recv_upto(fd, mut chunk, 65536)? } catch { _ => 0 }
+        if n == 0 {
+            break
+        }
+        for b in std.bytes.Bytes.into_vec(move chunk) {
+            raw.push(b)
+        }
+        let text = bytes_lossy(raw)
+        let split = try { text.find("\r\n\r\n")? } catch { _ => text.len() }
+        if split < text.len() {
+            head_end = split + 4
+            let first_line = text.lines()
+            if first_line.len() > 0 {
+                let parts = first_line[0].split(" ")
+                if parts.len() > 1 {
+                    status = parse_u64(parts[1])
+                }
+            }
+            break
+        }
+        if raw.len() > 65536 {
+            break
+        }
+    }
+    if status != 101 && status != 200 {
+        let text = bytes_lossy(raw)
+        std.sys.Net.close_quiet(move fd)
+        return (.None, empty, "exec start failed (HTTP $status): ${trunc(text, 300)}")
+    }
+    let leftover: Vec<u8> = []
+    let i = head_end
+    while i < raw.len() {
+        leftover.push(raw[i])
+        i += 1
+    }
+    (.Some(fd), leftover, "")
+}
+
+fn bytes_lossy(raw: Vec<u8>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(raw.view_of())
+    b.into_str_lossy()
+}
+
+fn exec_resize(socket: str, exec_id: str, rows: u64, cols: u64)
+    needs { std.sys.Unix, std.sys.Net }
+{
+    let _ = try {
+        http_req(socket, "POST", "/exec/${url_escape(exec_id, false)}/resize?h=$rows&w=$cols")?
+    } catch { _ => Resp { status: 0, body: "" } }
+}
+
+fn exec_exit_code(socket: str, exec_id: str) -> i64
+    needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks }
+{
+    let code: i64 = 0
+    for attempt in 0..20 {
+        let resp = try {
+            http_req(socket, "GET", "/exec/${url_escape(exec_id, false)}/json")?
+        } catch { _ => Resp { status: 0, body: "" } }
+        if resp.status == 200 {
+            let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
+            let running = try { cur.bool_or("Running", false)? } catch { _ => false }
+            code = try { cur.i64_or("ExitCode", 0)? } catch { _ => 0 }
+            if !running {
+                return code
+            }
+        }
+        let _ = attempt
+        let _ = try { std.tasks.sleep(std.time.millis(100))? } catch { _ => () }
+    }
+    code
+}
+
+// Write all bytes to a raw fd, waiting briefly on EAGAIN.
+fn write_all_raw(fd: i32, data: Vec<u8>) -> bool needs { std.os.Libc } {
+    let off: u64 = 0
+    let stalls: u64 = 0
+    while off < data.len() {
+        let n = try {
+            std.os.Libc.write(fd, data.view_of()[off..data.len()])?
+        } catch { _ => -1 }
+        if n > 0 {
+            off += n.to_u64()
+            stalls = 0
+        } else {
+            stalls += 1
+            if stalls > 100 {
+                return false
+            }
+            let fds = std.os.poll_batch(fd, std.os.POLLOUT)
+            let _ = try {
+                std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 100)?
+            } catch { _ => -1 }
+        }
+    }
+    true
+}
+
+// Incremental demuxer for non-TTY exec/log streams.
+struct Demux {
+    buf: Vec<u8>
+    plain: bool
+    decided: bool
+}
+
+fn demux_feed(mut d: Demux, chunk: Vec<u8>) -> Vec<u8> {
+    for b in chunk {
+        d.buf.push(b)
+    }
+    if !d.decided {
+        if d.buf.len() < 8 {
+            return []
+        }
+        d.decided = true
+        d.plain = !(d.buf[0] <= 2 && d.buf[1] == 0 && d.buf[2] == 0 && d.buf[3] == 0)
+    }
+    if d.plain {
+        let out = d.buf.clone()
+        d.buf = []
+        return out
+    }
+    let out: Vec<u8> = []
+    loop {
+        if d.buf.len() < 8 {
+            break
+        }
+        let len = d.buf[4].to_u64() * 16777216 + d.buf[5].to_u64() * 65536
+            + d.buf[6].to_u64() * 256 + d.buf[7].to_u64()
+        if d.buf.len() < 8 + len {
+            break
+        }
+        let i: u64 = 0
+        while i < len {
+            out.push(d.buf[8 + i])
+            i += 1
+        }
+        d.buf = d.buf.slice(8 + len, d.buf.len())
+        if len == 0 {
+            break
+        }
+    }
+    out
+}
+
+fn emit_chunk(
+    mut demux: Demux,
+    mut captured: std.bytes.Bytes,
+    tty: bool,
+    capture: bool,
+    data: Vec<u8>,
+) needs { std.os.Libc } {
+    let clean = if tty { data } else { demux_feed(mut demux, data) }
+    if capture {
+        captured.push_bytes(clean.view_of())
+    } else if clean.len() > 0 {
+        let _ = write_all_raw(1, clean)
+    }
+}
+
+struct PumpResult {
+    captured: str
+}
+
+// Bidirectional pump between stdin/stdout and the exec socket.
+// capture=true collects output instead of writing it (shell probe).
+fn exec_pump(
+    socket: str,
+    exec_id: str,
+    fd: std.os.Fd,
+    leftover: Vec<u8>,
+    tty: bool,
+    capture: bool,
+) -> PumpResult needs { std.sys.Host, std.os.Libc, TermSys, std.tasks.Tasks } {
+    let captured = std.bytes.Bytes.new()
+    let demux = Demux { buf: [], plain: false, decided: tty }
+    if leftover.len() > 0 {
+        emit_chunk(mut demux, mut captured, tty, capture, leftover)
+    }
+    let sock_raw = std.os.Fd.borrow(fd).raw_fd()
+    // Raw terminal + nonblocking stdin, both restored on the way out.
+    let saved_termios: Vec<u8> = Vec.filled(128, 0u8)
+    let raw_active = false
+    if tty && !capture && std.sys.Stdio.is_tty(0) {
+        if TermSys.tcgetattr(0, mut saved_termios[0..128]) == 0 {
+            let raw = saved_termios.clone()
+            TermSys.cfmakeraw(mut raw[0..128])
+            if TermSys.tcsetattr(0, 0, raw.view_of()) == 0 {
+                raw_active = true
+            }
+        }
+    }
+    let stdin_flags: i32 = -1
+    if !capture {
+        let flags = try { std.os.Libc.fcntl(0, 3, 0)? } catch { _ => -1 }
+        if flags >= 0 {
+            stdin_flags = flags
+            let nonblock: i32 = match std.os.target() {
+                .MacOs => 4,
+                _ => 2048,
+            }
+            let _ = try { std.os.Libc.fcntl(0, 4, flags | nonblock)? } catch { _ => -1 }
+        }
+    }
+    let sock_flags = try { std.os.Libc.fcntl(sock_raw, 3, 0)? } catch { _ => -1 }
+    if sock_flags >= 0 {
+        let nonblock: i32 = match std.os.target() {
+            .MacOs => 4,
+            _ => 2048,
+        }
+        let _ = try { std.os.Libc.fcntl(sock_raw, 4, sock_flags | nonblock)? } catch { _ => -1 }
+    }
+    let (last_rows, last_cols) = if tty { term_size() } else { (0u64, 0u64) }
+    let stdin_open = !capture
+    let done = false
+    while !done {
+        let fds = std.os.PollBatch {
+            items: [std.os.PollFd { fd: 0, events: 0, revents: 0 }; 16],
+        }
+        fds.items[0] = std.os.PollFd {
+            fd: if stdin_open { 0 } else { -1 },
+            events: std.os.POLLIN,
+            revents: 0,
+        }
+        fds.items[1] = std.os.PollFd { fd: sock_raw, events: std.os.POLLIN, revents: 0 }
+        let ready = try {
+            std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(2), 100)?
+        } catch { _ => -1 }
+        if tty && !capture {
+            let (rows, cols) = term_size()
+            if rows != last_rows || cols != last_cols {
+                last_rows = rows
+                last_cols = cols
+                exec_resize(socket, exec_id, rows, cols)
+            }
+        }
+        if ready <= 0 {
+            continue
+        }
+        // stdin -> container
+        if stdin_open && fds.items[0].revents != 0 {
+            let buf: Vec<u8> = Vec.filled(8192, 0u8)
+            let n = try { std.os.Libc.read(0, mut buf[0..8192])? } catch { _ => -1 }
+            if n > 0 {
+                let data = buf.slice(0, n.to_u64())
+                if !write_all_raw(sock_raw, data) {
+                    done = true
+                }
+            } else if n == 0 {
+                stdin_open = false
+                let _ = try { std.sys.Net.shutdown_write(fd)? } catch { _ => () }
+            }
+        }
+        // container -> stdout / capture
+        if fds.items[1].revents != 0 {
+            let chunk = std.bytes.Bytes.new()
+            let n = try { std.sys.Net.recv_upto(fd, mut chunk, 65536)? } catch { _ => 0 }
+            if n == 0 {
+                // HUP with no data: session over. A bare POLLERR too.
+                if fds.items[1].revents & (std.os.POLLHUP | std.os.POLLERR) != 0
+                    || fds.items[1].revents & std.os.POLLIN != 0 {
+                    done = true
+                }
+            } else {
+                emit_chunk(mut demux, mut captured, tty, capture, std.bytes.Bytes.into_vec(move chunk))
+            }
+        }
+    }
+    // Restore terminal + stdin flags exactly as found.
+    if raw_active {
+        let _ = TermSys.tcsetattr(0, 0, saved_termios.view_of())
+    }
+    if stdin_flags >= 0 {
+        let _ = try { std.os.Libc.fcntl(0, 4, stdin_flags)? } catch { _ => -1 }
+    }
+    PumpResult { captured: captured.into_str_lossy() }
+}
+
+// Run one exec to completion. Returns (exit_code, captured_output, error).
+fn run_exec(
+    socket: str,
+    key: str,
+    cmd: Vec<str>,
+    tty: bool,
+    capture: bool,
+) -> (i64, str, str) needs { std.sys.Host, std.os.Libc, TermSys, std.tasks.Tasks } {
+    let (exec_id, err) = exec_create(socket, key, cmd, tty)
+    if err.len() > 0 {
+        return (1, "", err)
+    }
+    let (fd_opt, leftover, start_err) = exec_start(socket, exec_id, tty)
+    let fd = match move fd_opt {
+        .Some(f) => f,
+        .None => {
+            if start_err.len() > 0 {
+                return (1, "", start_err)
+            }
+            return (1, "", "exec start returned no connection")
+        }
+    }
+    if start_err.len() > 0 {
+        std.sys.Net.close_quiet(move fd)
+        return (1, "", start_err)
+    }
+    if tty && !capture {
+        let (rows, cols) = term_size()
+        exec_resize(socket, exec_id, rows, cols)
+    }
+    let result = exec_pump(socket, exec_id, fd, leftover, tty, capture)
+    std.sys.Net.close_quiet(move fd)
+    let code = exec_exit_code(socket, exec_id)
+    (code, result.captured, "")
+}
+
+// Pick a shell inside the container: bash if present, else sh.
+// Returns "" when neither exists (distroless/scratch images).
+fn probe_shell(socket: str, key: str) -> str
+    needs { std.sys.Host, std.os.Libc, TermSys, std.tasks.Tasks }
+{
+    let (code, output, err) = run_exec(
+        socket,
+        key,
+        ["/bin/sh", "-c", "command -v bash || command -v sh"],
+        false,
+        true,
+    )
+    if err.len() > 0 || code != 0 {
+        return ""
+    }
+    let found = output.trim()
+    if found.len() > 0 && found.starts_with("/") {
+        // first line only
+        let lines = found.lines()
+        if lines.len() > 0 {
+            return lines[0].trim()
+        }
+    }
+    ""
+}
+
+fn cmd_exec(o: Opts, snap: Snap) -> u8
+    needs { std.sys.Host, std.os.Libc, TermSys, std.tasks.Tasks }
+{
+    if o.arg.len() == 0 {
+        eout("usage: plasma exec <container> [command...]   (no command = shell)")
+        return 2
+    }
+    if !valid_key(o.arg) {
+        eout("plasma: invalid container name '${o.arg}'")
+        return 2
+    }
+    // Must exist and be running.
+    let state = ""
+    for c in snap.ctrs {
+        if c.name == o.arg || c.id == o.arg || (o.arg.len() >= 4 && c.id.starts_with(o.arg)) {
+            state = c.state.clone()
+        }
+    }
+    if state.len() == 0 {
+        eout("plasma: no such container: ${o.arg}")
+        return 1
+    }
+    if state != "running" {
+        eout("plasma: container ${o.arg} is $state — exec needs a running container (try: plasma why ${o.arg})")
+        return 1
+    }
+    let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    let cmd: Vec<str> = []
+    if o.rest.is_empty() {
+        let shell = probe_shell(snap.rt.socket, o.arg)
+        if shell.len() == 0 {
+            eout("plasma: no shell found in ${o.arg} (tried bash, then sh — distroless images have neither).")
+            eout("        Run a command directly instead:  plasma exec ${o.arg} <command...>")
+            return 1
+        }
+        cmd.push(shell.clone())
+        if tty {
+            eout("plasma exec ${o.arg} ($shell) — type `exit` to return")
+        }
+    } else {
+        for part in o.rest {
+            cmd.push(part.clone())
+        }
+    }
+    let (code, _captured, err) = run_exec(snap.rt.socket, o.arg, cmd, tty, false)
+    if err.len() > 0 {
+        eout("plasma: $err")
+        return 1
+    }
+    if code < 0 {
+        return 1
+    }
+    if code > 255 {
+        return 255
+    }
+    code.to_u8()
+}

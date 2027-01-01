@@ -12,9 +12,10 @@ check() { # name, condition-result
 }
 contains() { case "$1" in *"$2"*) return 0;; *) return 1;; esac; }
 
-python3 tests/fake-docker.py "$SOCK" >/tmp/plasma-fake-test.log 2>&1 &
+REQ_LOG="$(mktemp /tmp/plasma-req-XXXXXX.log)"
+FAKE_DOCKER_LOG="$REQ_LOG" python3 tests/fake-docker.py "$SOCK" >/tmp/plasma-fake-test.log 2>&1 &
 FAKE_PID=$!
-trap 'kill $FAKE_PID 2>/dev/null; rm -f "$SOCK"' EXIT
+trap 'kill $FAKE_PID 2>/dev/null; rm -f "$SOCK" "$REQ_LOG"' EXIT
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "$SOCK" ] && break; sleep 0.3; done
 export PLASMA_SOCKET="$SOCK"
 
@@ -51,6 +52,49 @@ MCP_OUT="$(printf '%s\n%s\n%s\n%s\n%s\n' \
 contains "$MCP_OUT" "list_containers"; check "mcp tools/list" $?
 contains "$MCP_OUT" "11378000000"; check "mcp reclaim_preview exact bytes" $?
 contains "$MCP_OUT" "Refusing to stop"; check "mcp write confirm-gated" $?
+
+
+# --- v0.3: inspect / log search / exec ---
+OUT="$("$BIN" inspect shop-db)"; contains "$OUT" "unhealthy (failing streak 3)"; check "inspect health" $?
+contains "$OUT" "volume shop_pgdata"; check "inspect mounts" $?
+contains "$OUT" "APP_ENV=production"; check "inspect env" $?
+contains "$OUT" "127.0.0.1:5432"; check "inspect ports" $?
+"$BIN" inspect shop-web --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['health']=='healthy' and d['readonly_rootfs'] and 'APP_ENV=production' in d['env']"
+check "inspect --json" $?
+"$BIN" inspect no-such >/dev/null 2>&1; [ $? -eq 1 ]; check "inspect unknown exit 1" $?
+OUT="$("$BIN" logs --grep READY shop-web)"; contains "$OUT" "ready"; check "logs --grep match (case-insensitive)" $?
+OUT="$("$BIN" logs --grep zzz-no-match shop-web)"; contains "$OUT" "no log lines match"; check "logs --grep no match" $?
+"$BIN" logs --grep ready --json shop-web | python3 -c "import json,sys; d=json.load(sys.stdin); assert 'ready' in d['logs'] and d['grep']=='ready'"
+check "logs --grep --json" $?
+OUT="$("$BIN" exec shop-web echo hello-from-exec)"; contains "$OUT" "hello-from-exec"; check "exec command output" $?
+"$BIN" exec shop-web false >/dev/null 2>&1; [ $? -eq 1 ]; check "exec exit code passes through (false)" $?
+"$BIN" exec shop-web exit 7 >/dev/null 2>&1; [ $? -eq 7 ]; check "exec exit code passes through (7)" $?
+OUT="$(printf 'piped-data\n' | "$BIN" exec shop-web cat)"; contains "$OUT" "piped-data"; check "exec stdin pipe (cat)" $?
+OUT="$(printf 'echo in-shell\nexit 5\n' | "$BIN" exec shop-web)"; CODE=$?
+contains "$OUT" "in-shell"; check "exec shell (bash probe) runs commands" $?
+[ "$CODE" -eq 5 ]; check "exec shell exit code" $?
+OUT="$(printf 'whoami\nexit\n' | "$BIN" exec cache)"; contains "$OUT" "root"; check "exec shell falls back to sh (no bash)" $?
+"$BIN" exec worker-old echo nope >/dev/null 2>&1; [ $? -eq 1 ]; check "exec stopped container refused" $?
+"$BIN" exec no-such echo nope >/dev/null 2>&1; [ $? -eq 1 ]; check "exec unknown container refused" $?
+
+# --- v0.3: injection / confirm-bypass adversarial ---
+"$BIN" why '../../images' >/dev/null 2>&1; [ $? -eq 2 ]; check "why path-injection rejected (usage)" $?
+"$BIN" exec 'a/b' echo x >/dev/null 2>&1; [ $? -eq 2 ]; check "exec path-injection rejected (usage)" $?
+"$BIN" stop 'cache?force=true' >/dev/null 2>&1; [ $? -eq 2 ]; check "stop query-injection rejected (usage)" $?
+MCP_EVIL="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"stop_container","arguments":{"container":"cache","confirm":"true"}}}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reclaim_execute","arguments":{"confirm":1}}}' \
+  '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect_container","arguments":{"container":"shop-db"}}}' \
+  '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"logs","arguments":{"container":"shop-web","grep":"ready"}}}' \
+  | "$BIN" mcp)"
+contains "$MCP_EVIL" "Refusing to stop"; check "mcp confirm as string refused" $?
+contains "$MCP_EVIL" "Refusing to reclaim"; check "mcp confirm as number refused" $?
+contains "$MCP_EVIL" "unhealthy"; check "mcp inspect_container" $?
+contains "$MCP_EVIL" "shop-web: ready"; check "mcp logs grep" $?
+# nothing the daemon saw may contain a smuggled path segment or query
+if grep -qE '\.\./|%2e%2e|force=true' "$REQ_LOG"; then check "daemon never saw injection" 1; else check "daemon never saw injection" 0; fi
 
 # Reclaim execute (no volumes): freed must equal preview
 OUT="$(echo y | "$BIN" reclaim)"
