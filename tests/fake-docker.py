@@ -7,6 +7,14 @@ fictional but shaped exactly like Docker API 1.47 responses. Mutations
 verify reclaim actually frees the previewed bytes.
 
 Usage: fake-docker.py <unix-socket-path> [tcp-port]
+
+Env knobs (all optional, defaults keep the classic fixture):
+  FAKE_DOCKER_LOG=path          append "METHOD target" per request
+  FAKE_DOCKER_EXTRA_RUNNING=N   add N extra running containers
+                                (bench-1..N, compose project "bench")
+  FAKE_DOCKER_STATS_DELAY_MS=M  classic stats sleep M ms (like a real
+                                daemon building precpu_stats, ~1 s);
+                                one-shot stats sleep M/100 ms
 """
 import json, os, re, socket, struct, sys, threading, time
 
@@ -82,6 +90,13 @@ STATE = {
     ],
     "build_cache": 4_200 * MB,
 }
+for _i in range(1, int(os.environ.get("FAKE_DOCKER_EXTRA_RUNNING", "0")) + 1):
+    STATE["containers"].append(ctr(
+        f"bench{_i:04d}" + "b" * 52, f"bench-{_i}", "alpine:3.20", "running",
+        "Up 1 minute", 1 * MB, [],
+        {"com.docker.compose.project": "bench",
+         "com.docker.compose.service": f"svc-{_i}"}))
+    STATS_MEM_EXTRA = 10 * MB
 LOCK = threading.Lock()
 T0 = time.time()
 
@@ -111,24 +126,36 @@ def find_ctr(key):
             return c
     return None
 
-def stats_for(c):
+def stats_for(c, one_shot=False):
     name = c["Names"][0][1:]
-    mem = STATS_MEM.get(name, 0)
+    mem = STATS_MEM.get(name, 10 * MB if name.startswith("bench-") else 0)
     # gentle wobble so sparklines move
     wob = 1.0 + 0.06 * ((int(time.time() * 2) + len(name)) % 5 - 2) / 2
     mem = int(mem * wob)
-    cpu_pct = STATS_CPU.get(name, 0.0) * wob
+    cpu_pct = STATS_CPU.get(name, 2.0 if name.startswith("bench-") else 0.0) * wob
     online = 8
-    system = 10_000_000_000_000
-    cpu_delta = int(cpu_pct / 100.0 * 1_000_000_000 / online)
+    # Counters advance with wall time like a real daemon, so a client
+    # taking two one-shot samples 200 ms apart can derive CPU% from
+    # the delta. Classic stats carry precpu_stats from 1 s ago;
+    # one-shot stats zero it (real Docker behaviour).
+    elapsed = max(0.0, time.time() - T0)
+    cpu_rate = cpu_pct / 100.0 * 1_000_000_000
+    cpu_total = int(5_000_000_000 + cpu_rate * elapsed)
+    system = int(10_000_000_000_000 + online * 1_000_000_000 * elapsed)
+    if one_shot:
+        pre_cpu, pre_sys = 0, 0
+    else:
+        back = min(1.0, elapsed)
+        pre_cpu = int(cpu_total - cpu_rate * back)
+        pre_sys = int(system - online * 1_000_000_000 * back)
     return {
         "read": "2027-01-01T00:00:00Z", "name": "/" + name, "id": c["Id"],
         "memory_stats": {"usage": mem + 12 * MB, "limit": 16 * GB,
                          "stats": {"inactive_file": 12 * MB}},
-        "cpu_stats": {"cpu_usage": {"total_usage": 5_000_000_000 + cpu_delta},
+        "cpu_stats": {"cpu_usage": {"total_usage": cpu_total},
                       "system_cpu_usage": system, "online_cpus": online},
-        "precpu_stats": {"cpu_usage": {"total_usage": 5_000_000_000},
-                         "system_cpu_usage": system - 1_000_000_000, "online_cpus": online},
+        "precpu_stats": {"cpu_usage": {"total_usage": pre_cpu},
+                         "system_cpu_usage": pre_sys, "online_cpus": online},
         "networks": {"eth0": {"rx_bytes": 840 * MB, "tx_bytes": 1_260 * MB}},
         "blkio_stats": {"io_service_bytes_recursive": [
             {"op": "read", "value": 320 * MB}, {"op": "write", "value": 540 * MB}]},
@@ -178,7 +205,13 @@ def handle(method, path, query):
     m = re.match(r"^/containers/([^/]+)/stats$", path)
     if m:
         c = find_ctr(m.group(1))
-        return j(stats_for(c)) if c else j({"message": "No such container"}, 404)
+        if not c:
+            return j({"message": "No such container"}, 404)
+        one_shot = "one-shot=true" in query
+        delay_ms = int(os.environ.get("FAKE_DOCKER_STATS_DELAY_MS", "0"))
+        if delay_ms:
+            time.sleep((delay_ms / 100.0 if one_shot else delay_ms) / 1000.0)
+        return j(stats_for(c, one_shot))
     m = re.match(r"^/containers/([^/]+)/json$", path)
     if m:
         c = find_ctr(m.group(1))

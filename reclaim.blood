@@ -67,7 +67,7 @@ fn reclaim_plan(snap: Snap) -> Plan {
 }
 
 fn execute_plan(socket: str, plan: Plan, include_volumes: bool) -> (u64, u64, Vec<str>)
-    needs { std.sys.Unix, std.sys.Net }
+    needs { std.sys.Host }
 {
     let freed: u64 = 0
     let failed: u64 = 0

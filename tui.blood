@@ -15,6 +15,7 @@ enum Msg {
     Restart,
     Back,
     Inspect,
+    Stacks,
 }
 
 struct TuiState {
@@ -32,6 +33,7 @@ struct TuiState {
     search_mode: bool
     search_text: str
     log_key: str
+    stack_names: Vec<str>
 }
 
 struct TuiOutcome {
@@ -39,7 +41,7 @@ struct TuiOutcome {
     exec_key: str
 }
 
-fn tui_refresh(mut s: TuiState) needs { std.sys.Host } {
+fn tui_refresh(mut s: TuiState) needs { std.sys.Host, std.tasks.Tasks } {
     let rt = Runtime {
         name: s.runtime_name.clone(),
         socket: s.socket.clone(),
@@ -51,7 +53,7 @@ fn tui_refresh(mut s: TuiState) needs { std.sys.Host } {
     // re-probe for version strings
     let rt2 = probe(Candidate { runtime: rt.name.clone(), socket: rt.socket.clone(), source: "tui" })
         ?? rt
-    let snap = fetch_snap(rt2)
+    let snap = fetch_snap(rt2, "full")
     s.mem_hist.push(total_mem(snap))
     if s.mem_hist.len() > 24 {
         s.mem_hist = s.mem_hist.slice(s.mem_hist.len() - 24, s.mem_hist.len())
@@ -77,6 +79,19 @@ fn tui_refresh(mut s: TuiState) needs { std.sys.Host } {
     }
     if ctrs.is_empty() {
         s.lines.push("(no containers)")
+    }
+    let stacks = stacks_of(snap)
+    s.stack_names = []
+    for st in stacks {
+        s.stack_names.push(st.project.clone())
+    }
+    if !stacks.is_empty() {
+        s.lines.push("")
+        s.lines.push("COMPOSE STACKS (c for stack view, s/x/t act on a stack there)")
+        for st in stacks {
+            let cpu = if st.cpu_known { fmt_pct(st.cpu_x100) } else { "—" }
+            s.lines.push("  ${pad_to(trunc(st.project, 22), 22)} ${st.running}/${st.total} running · RAM ${pad_to(fmt_bytes(st.mem), 9)} CPU ${pad_to(cpu, 6)} disk ${pad_to(fmt_bytes(st.disk), 9)} services: ${std.text.join(st.services, ", ")}")
+        }
     }
     let plan = reclaim_plan(snap)
     s.lines.push("")
@@ -116,7 +131,7 @@ fn tui_apply_search(mut s: TuiState) needs { std.sys.Host } {
     s.status = "/${s.search_text}▌  filtering live — Esc when done"
 }
 
-fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
+fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host, std.tasks.Tasks } {
     match msg {
         .Refresh => {
             // ticker: only auto-refresh the dashboard, never yank the
@@ -127,15 +142,14 @@ fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
         }
         .Back => {
             // redraw from the last snapshot; the ticker refreshes it.
-            // A full snapshot against a real daemon takes seconds
-            // (per-container stats), so Back must not refetch.
+            // Back must not refetch — navigation stays instant.
             s.mode = "dashboard"
             s.status = "dashboard — auto-refresh 5s, r refresh now"
         }
         .Ports => {
             let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
             if rt is .Some(r) {
-                let snap = fetch_snap(r)
+                let snap = fetch_snap(r, "none")
                 s.lines = ["PORT MAP"]
                 for c in snap.ctrs {
                     if c.ports.len() > 0 {
@@ -175,7 +189,7 @@ fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
                 if fetch_inspect(s.socket, key) is .Some(ins) {
                     let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
                     let ports = if rt is .Some(r) {
-                        ports_for(fetch_snap(r), key)
+                        ports_for(fetch_snap(r, "none"), key)
                     } else {
                         ""
                     }
@@ -188,7 +202,7 @@ fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
         .Reclaim => {
             let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
             if rt is .Some(r) {
-                let snap = fetch_snap(r)
+                let snap = fetch_snap(r, "none")
                 let plan = reclaim_plan(snap)
                 s.lines = render_plan(plan, false).lines()
                 s.lines.push("")
@@ -202,7 +216,7 @@ fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
             if s.pending_reclaim {
                 let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
                 if rt is .Some(r) {
-                    let snap = fetch_snap(r.clone())
+                    let snap = fetch_snap(r.clone(), "none")
                     let plan = reclaim_plan(snap)
                     let (freed, failed, log) = execute_plan(r.socket, plan, false)
                     s.lines = log
@@ -214,6 +228,35 @@ fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
                 }
             }
         }
+        .Stacks => {
+            let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
+            if rt is .Some(r) {
+                let snap = fetch_snap(r, "full")
+                let stacks = stacks_of(snap)
+                s.stack_names = []
+                s.lines = ["COMPOSE STACKS — j/k select · s start · x stop · t restart · b back"]
+                if stacks.is_empty() {
+                    s.lines.push("(no compose stacks — no com.docker.compose.project labels)")
+                }
+                for i in 0..stacks.len() {
+                    let st = stacks[i]
+                    s.stack_names.push(st.project.clone())
+                    let marker = if i == s.sel { "▶" } else { " " }
+                    let cpu = if st.cpu_known { fmt_pct(st.cpu_x100) } else { "—" }
+                    s.lines.push("$marker ${pad_to(trunc(st.project, 22), 22)} ${st.running}/${st.total} running · RAM ${pad_to(fmt_bytes(st.mem), 9)} CPU ${pad_to(cpu, 6)} disk ${pad_to(fmt_bytes(st.disk), 9)} services: ${std.text.join(st.services, ", ")}")
+                    for c in snap.ctrs {
+                        if c.project == st.project {
+                            s.lines.push("      ${if c.state == "running" { "●" } else { "○" }} ${pad_to(trunc(c.name, 22), 22)} ${pad_to(c.service, 14)} ${c.state}")
+                        }
+                    }
+                }
+                if s.sel >= s.stack_names.len() && s.stack_names.len() > 0 {
+                    s.sel = s.stack_names.len() - 1
+                }
+                s.mode = "stacks"
+                s.status = "stacks — s/x/t act on the selected stack, b back, q quit"
+            }
+        }
         .Start | .Stop | .Restart => {
             let key = tui_selected(s)
             let action = match msg {
@@ -221,7 +264,30 @@ fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
                 .Stop => "stop",
                 _ => "restart",
             }
-            if key.len() > 0 {
+            if s.mode == "stacks" && s.sel < s.stack_names.len() {
+                // act on every container in the selected stack
+                let project = s.stack_names[s.sel].clone()
+                let rt = probe(Candidate { runtime: s.runtime_name.clone(), socket: s.socket.clone(), source: "tui" })
+                if rt is .Some(r) {
+                    let snap = fetch_snap(r, "none")
+                    let done: u64 = 0
+                    let failed: u64 = 0
+                    for c in snap.ctrs {
+                        if c.project == project {
+                            let resp = try { http_req(s.socket, "POST", "/containers/${url_escape(c.id, false)}/$action")? }
+                                catch { _ => Resp { status: 0, body: "" } }
+                            if resp.status >= 200 && resp.status < 300 {
+                                done += 1
+                            } else {
+                                failed += 1
+                            }
+                        }
+                    }
+                    s.status = "$action stack $project: $done ok${if failed > 0 { ", $failed failed" } else { "" }}"
+                    tui_handle(mut s, .Stacks)
+                    s.status = "$action stack $project: $done ok${if failed > 0 { ", $failed failed" } else { "" }} — b back, q quit"
+                }
+            } else if key.len() > 0 {
                 let resp = try { http_req(s.socket, "POST", "/containers/${url_escape(key, false)}/$action")? }
                     catch { _ => Resp { status: 0, body: "" } }
                 s.status = if resp.status >= 200 && resp.status < 300 {
@@ -238,7 +304,7 @@ fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
 fn tui_draw(s: TuiState, mut v: tui.View<Msg>) {
     v.col(tui.Box { padding: .all(1) }) { mut v =>
         v.text_untrusted(s.title, .{ bold: true })
-        v.text("j/k select · e exec · i inspect · l logs (/ search) · R reclaim · p ports · w why · s/x/t start/stop/restart · b back · q quit", .{ dim: true })
+        v.text("j/k select · e exec · i inspect · l logs (/ search) · c stacks · R reclaim · p ports · w why · s/x/t start/stop/restart · b back · q quit", .{ dim: true })
         for line in s.lines {
             v.text_untrusted(line, .{})
         }
@@ -246,6 +312,7 @@ fn tui_draw(s: TuiState, mut v: tui.View<Msg>) {
             v.button("refresh", "Refresh", .Refresh)
             v.button("reclaim", "Reclaim preview", .Reclaim)
             v.button("confirm", "Confirm reclaim", .ConfirmReclaim)
+            v.button("stacks", "Stacks", .Stacks)
             v.button("ports", "Ports", .Ports)
             v.button("why", "Why?", .Why)
             v.button("logs", "Logs", .Logs)
@@ -278,6 +345,7 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
         search_mode: false,
         search_text: "",
         log_key: "",
+        stack_names: [],
     }
     tui_refresh(mut state)
     state.status = "live — q quits"
@@ -345,7 +413,8 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
             } else if tui.matches_chord(tui.chord('q', 0), ev) {
                 .Quit
             } else if tui.matches_chord(tui.chord('j', 0), ev) {
-                if s.sel + 1 < s.names.len() {
+                let limit = if s.mode == "stacks" { s.stack_names.len() } else { s.names.len() }
+                if s.sel + 1 < limit {
                     s.sel += 1
                 }
                 .Redraw
@@ -358,13 +427,17 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
                 s.sel = 0
                 .Redraw
             } else if tui.matches_chord(tui.chord('G', 0), ev) {
-                if s.names.len() > 0 {
-                    s.sel = s.names.len() - 1
+                let limit = if s.mode == "stacks" { s.stack_names.len() } else { s.names.len() }
+                if limit > 0 {
+                    s.sel = limit - 1
                 }
                 .Redraw
             } else if tui.matches_chord(tui.chord('r', 0), ev) {
                 s.mode = "dashboard"
                 tui_refresh(mut s)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('c', 0), ev) {
+                tui_handle(mut s, .Stacks)
                 .Redraw
             } else if tui.matches_chord(tui.chord('R', 0), ev) {
                 tui_handle(mut s, .Reclaim)
@@ -393,7 +466,7 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
             } else if tui.matches_chord(tui.chord('e', 0), ev) {
                 // Hand the terminal to an interactive exec session;
                 // main re-enters the TUI when the shell exits.
-                let key = tui_selected(s)
+                let key = if s.mode == "stacks" { "" } else { tui_selected(s) }
                 if key.len() > 0 {
                     s.exec_key = key
                     .Quit

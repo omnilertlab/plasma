@@ -2,7 +2,8 @@ name: Container image (GHCR)
 
 # Publishes ghcr.io/omnilertlab/plasma (multi-arch, FROM scratch) on
 # every push to main (latest + sha) and every release tag (version).
-# Trial without installing: 
+# Trial without installing (:ro on the mount does NOT make the Docker
+# API read-only — socket access is root-equivalent, see SECURITY.md):
 #   docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
 #       ghcr.io/omnilertlab/plasma doctor
 
@@ -57,7 +58,7 @@ jobs:
           subject-name: ghcr.io/omnilertlab/plasma
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
-      - name: Verify published image (version + doctor via ro socket)
+      - name: Verify published image (version + doctor via socket mount)
         run: |
           docker run --rm ghcr.io/omnilertlab/plasma@${{ steps.build.outputs.digest }} version
           docker run -d --name plasma-ghcr-web nginx:alpine

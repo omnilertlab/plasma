@@ -2,7 +2,8 @@ namespace plasma
 
 // ---------- interactive container exec ----------
 //
-// Docker/Podman exec over the Unix socket:
+// Docker/Podman exec over the runtime endpoint (Unix socket, plain
+// tcp://, or ssh:// via system ssh + `docker system dial-stdio`):
 //   POST /containers/{id}/exec   -> {"Id": "..."}
 //   POST /exec/{id}/start        -> 101 Switching Protocols, then the
 //                                   connection is the raw TTY stream
@@ -43,7 +44,7 @@ fn term_size() -> (u64, u64) needs { TermSys } {
 }
 
 fn exec_create(socket: str, key: str, cmd: Vec<str>, tty: bool) -> (str, str)
-    needs { std.sys.Unix, std.sys.Net }
+    needs { std.sys.Host }
 {
     let cmd_json = ""
     let first = true
@@ -72,11 +73,12 @@ fn exec_create(socket: str, key: str, cmd: Vec<str>, tty: bool) -> (str, str)
 // Start an exec and hijack the connection. Returns the socket fd plus
 // any stream bytes that arrived with the response headers.
 fn exec_start(socket: str, exec_id: str, tty: bool) -> (Option<std.os.Fd>, Vec<u8>, str)
-    needs { std.sys.Unix, std.sys.Net }
+    needs { std.sys.Host }
 {
     let empty: Vec<u8> = []
-    let fd = try { std.sys.Unix.connect(socket)? } catch {
-        _ => return (.None, empty, "could not connect to the runtime socket")
+    // unix path or tcp:// — ssh:// exec goes through run_exec_ssh
+    let fd = try { connect_endpoint(socket)? } catch {
+        _ => return (.None, empty, "could not connect to the runtime endpoint $socket")
     }
     let body = "{\"Detach\":false,\"Tty\":$tty}"
     let req = "POST /exec/${url_escape(exec_id, false)}/start HTTP/1.1\r\nHost: docker\r\nUser-Agent: plasma/$VERSION\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body"
@@ -139,7 +141,7 @@ fn bytes_lossy(raw: Vec<u8>) -> str {
 }
 
 fn exec_resize(socket: str, exec_id: str, rows: u64, cols: u64)
-    needs { std.sys.Unix, std.sys.Net }
+    needs { std.sys.Host }
 {
     let _ = try {
         http_req(socket, "POST", "/exec/${url_escape(exec_id, false)}/resize?h=$rows&w=$cols")?
@@ -147,7 +149,7 @@ fn exec_resize(socket: str, exec_id: str, rows: u64, cols: u64)
 }
 
 fn exec_exit_code(socket: str, exec_id: str) -> i64
-    needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks }
+    needs { std.sys.Host, std.tasks.Tasks }
 {
     let code: i64 = 0
     for attempt in 0..20 {
@@ -372,6 +374,198 @@ fn exec_pump(
     PumpResult { captured: captured.into_str_lossy() }
 }
 
+
+// ---- exec over ssh:// ----
+//
+// Same hijack protocol, but the stream is the stdin/stdout of a
+// system-ssh child running `docker system dial-stdio` remotely.
+// Stdin is drained nonblocking between timed stdout reads; resize
+// goes over a separate ssh connection (exec_resize -> http_req).
+
+fn exec_pump_ssh(
+    socket: str,
+    exec_id: str,
+    move child: std.sys.IoChild,
+    leftover: Vec<u8>,
+    tty: bool,
+    capture: bool,
+) -> PumpResult needs { std.sys.Host, std.os.Libc, TermSys, std.tasks.Tasks } {
+    let captured = std.bytes.Bytes.new()
+    let demux = Demux { buf: [], plain: false, decided: tty }
+    if leftover.len() > 0 {
+        emit_chunk(mut demux, mut captured, tty, capture, leftover)
+    }
+    let saved_termios: Vec<u8> = Vec.filled(128, 0u8)
+    let raw_active = false
+    if tty && !capture && std.sys.Stdio.is_tty(0) {
+        if TermSys.tcgetattr(0, mut saved_termios[0..128]) == 0 {
+            let raw = saved_termios.clone()
+            TermSys.cfmakeraw(mut raw[0..128])
+            if TermSys.tcsetattr(0, 0, raw.view_of()) == 0 {
+                raw_active = true
+            }
+        }
+    }
+    let stdin_flags: i32 = -1
+    if !capture {
+        let flags = try { std.os.Libc.fcntl(0, 3, 0)? } catch { _ => -1 }
+        if flags >= 0 {
+            stdin_flags = flags
+            let nonblock: i32 = match std.os.target() {
+                .MacOs => 4,
+                _ => 2048,
+            }
+            let _ = try { std.os.Libc.fcntl(0, 4, flags | nonblock)? } catch { _ => -1 }
+        }
+    }
+    let (last_rows, last_cols) = if tty { term_size() } else { (0u64, 0u64) }
+    let stdin_open = !capture
+    let pending: Vec<u8> = []
+    let idle_rounds: u64 = 0
+    loop {
+        if tty && !capture {
+            let (rows, cols) = term_size()
+            if rows != last_rows || cols != last_cols {
+                last_rows = rows
+                last_cols = cols
+                exec_resize(socket, exec_id, rows, cols)
+            }
+        }
+        // container -> stdout / capture (timed read paces the loop)
+        let chunk = std.bytes.Bytes.new()
+        let n = try {
+            std.sys.IoChild.read_stdout_within(mut child, mut chunk, 100000000)?
+        } catch { _ => 0 }
+        if n > 0 {
+            idle_rounds = 0
+            emit_chunk(mut demux, mut captured, tty, capture, std.bytes.Bytes.into_vec(move chunk))
+        } else {
+            idle_rounds += 1
+            // EOF or timeout? A finished ssh child means the stream ended.
+            let exited = try {
+                std.sys.IoChild.try_wait(mut child)?.is_some()
+            } catch { _ => true }
+            if exited {
+                break
+            }
+            // Capture probe with a silent, still-running exec: give up
+            // after ~10 s rather than hang forever.
+            if capture && idle_rounds > 100 {
+                break
+            }
+        }
+        // stdin -> container
+        if stdin_open {
+            loop {
+                let buf: Vec<u8> = Vec.filled(8192, 0u8)
+                let r = try { std.os.Libc.read(0, mut buf[0..8192])? } catch { _ => -1 }
+                if r > 0 {
+                    for b in buf.slice(0, r.to_u64()) {
+                        pending.push(b)
+                    }
+                } else if r == 0 {
+                    stdin_open = false
+                    break
+                } else {
+                    break
+                }
+            }
+            if !pending.is_empty() {
+                let wrote = try {
+                    std.sys.IoChild.write_some(mut child, pending.view_of())?
+                } catch { _ => 0 }
+                if wrote > 0 {
+                    pending = pending.slice(wrote, pending.len())
+                }
+            }
+            if !stdin_open && pending.is_empty() {
+                std.sys.IoChild.close_stdin(mut child)
+            }
+        }
+    }
+    if raw_active {
+        let _ = TermSys.tcsetattr(0, 0, saved_termios.view_of())
+    }
+    if stdin_flags >= 0 {
+        let _ = try { std.os.Libc.fcntl(0, 4, stdin_flags)? } catch { _ => -1 }
+    }
+    std.sys.IoChild.abort(move child)
+    PumpResult { captured: captured.into_str_lossy() }
+}
+
+fn run_exec_ssh(
+    socket: str,
+    key: str,
+    cmd: Vec<str>,
+    tty: bool,
+    capture: bool,
+) -> (i64, str, str) needs { std.sys.Host, std.os.Libc, TermSys, std.tasks.Tasks } {
+    let (exec_id, err) = exec_create(socket, key, cmd, tty)
+    if err.len() > 0 {
+        return (1, "", err)
+    }
+    let child = match spawn_ssh(socket) {
+        .Some(c) => c,
+        .None => return (1, "", "could not spawn system ssh for exec (is OpenSSH installed and on PATH?)"),
+    }
+    let body = "{\"Detach\":false,\"Tty\":$tty}"
+    let req = "POST /exec/${url_escape(exec_id, false)}/start HTTP/1.1\r\nHost: docker\r\nUser-Agent: plasma/$VERSION\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body"
+    let sent = try {
+        std.sys.IoChild.write_all(mut child, std.bytes.of_str(req))?
+        true
+    } catch { _ => false }
+    if !sent {
+        std.sys.IoChild.abort(move child)
+        return (1, "", "ssh exec start failed while sending (check `ssh <host> docker version` works non-interactively)")
+    }
+    // Read response headers; bytes after \r\n\r\n are stream data.
+    let buf = std.bytes.Bytes.new()
+    let head_end: u64 = 0
+    let status: u64 = 0
+    let rounds: u64 = 0
+    loop {
+        let n = try {
+            std.sys.IoChild.read_stdout_within(mut child, mut buf, 5000000000)?
+        } catch { _ => 0 }
+        rounds += 1
+        let text = bytes_lossy(buf.view_of().to_vec())
+        let split = try { text.find("\r\n\r\n")? } catch { _ => text.len() }
+        if split < text.len() {
+            head_end = split + 4
+            let first_line = text.lines()
+            if first_line.len() > 0 {
+                let parts = first_line[0].split(" ")
+                if parts.len() > 1 {
+                    status = parse_u64(parts[1])
+                }
+            }
+            break
+        }
+        if n == 0 || rounds > 12 || buf.len() > 65536 {
+            break
+        }
+    }
+    if status != 101 && status != 200 {
+        let text = bytes_lossy(buf.view_of().to_vec())
+        std.sys.IoChild.abort(move child)
+        return (1, "", "exec start over ssh failed (HTTP $status): ${trunc(text, 300)}")
+    }
+    let raw = buf.view_of().to_vec()
+    let leftover: Vec<u8> = []
+    let i = head_end
+    while i < raw.len() {
+        leftover.push(raw[i])
+        i += 1
+    }
+    if tty && !capture {
+        let (rows, cols) = term_size()
+        exec_resize(socket, exec_id, rows, cols)
+    }
+    let result = exec_pump_ssh(socket, exec_id, move child, leftover, tty, capture)
+    let code = exec_exit_code(socket, exec_id)
+    (code, result.captured, "")
+}
+
 // Run one exec to completion. Returns (exit_code, captured_output, error).
 fn run_exec(
     socket: str,
@@ -380,6 +574,12 @@ fn run_exec(
     tty: bool,
     capture: bool,
 ) -> (i64, str, str) needs { std.sys.Host, std.os.Libc, TermSys, std.tasks.Tasks } {
+    if endpoint_kind(socket) == "ssh" {
+        return run_exec_ssh(socket, key, cmd, tty, capture)
+    }
+    if endpoint_kind(socket) == "unsupported" {
+        return (1, "", "unsupported endpoint '$socket'")
+    }
     let (exec_id, err) = exec_create(socket, key, cmd, tty)
     if err.len() > 0 {
         return (1, "", err)

@@ -1,5 +1,8 @@
 # Plasma container image — build from source with zero local setup,
-# or trial Plasma without installing anything on the host:
+# or trial Plasma without installing anything on the host.
+# NOTE: :ro on the socket mount does NOT make the Docker API
+# read-only — socket access is root-equivalent (see SECURITY.md,
+# including the socket-proxy compose example for real read-only).
 #
 #   docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
 #       ghcr.io/omnilertlab/plasma doctor

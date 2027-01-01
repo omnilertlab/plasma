@@ -18,7 +18,7 @@ fn arg_bool(args_raw: str, key: str) -> bool {
     try { cur.bool_or(key, false)? } catch { _ => false }
 }
 
-fn mcp_dispatch(name: str, args_raw: str) -> str needs { std.sys.Host } {
+fn mcp_dispatch(name: str, args_raw: str) -> str needs { std.sys.Host, std.tasks.Tasks } {
     let rt_opt = detect()
     if rt_opt.is_none() {
         return "No container runtime found. Ask the user to start Docker Desktop, OrbStack, Colima (`colima start`) or Podman, then retry. `plasma doctor` lists the sockets tried."
@@ -26,20 +26,24 @@ fn mcp_dispatch(name: str, args_raw: str) -> str needs { std.sys.Host } {
     let rt = rt_opt ?? Runtime { name: "", socket: "", version: "", api: "", os: "", arch: "" }
     match name {
         "list_containers" => {
-            let snap = fetch_snap(rt)
+            let snap = fetch_snap(rt, "full")
             snap_json(snap)
         }
+        "list_stacks" => {
+            let snap = fetch_snap(rt, "full")
+            "{\"stacks\":${stacks_json(snap)}}"
+        }
         "disk_report" => {
-            let snap = fetch_snap(rt)
+            let snap = fetch_snap(rt, "full")
             let plan = reclaim_plan(snap)
             "{\"total_disk_bytes\":${total_disk(snap)},\"layers_bytes\":${snap.layers_size},\"build_cache_bytes\":${snap.build_cache},\"reclaimable_bytes\":${plan.total},\"reclaimable_volume_bytes\":${plan.volume_total},\"dashboard\":${jq(render_dashboard(snap))}}"
         }
         "reclaim_preview" => {
-            let snap = fetch_snap(rt)
+            let snap = fetch_snap(rt, "none")
             plan_json(reclaim_plan(snap), false)
         }
         "port_map" => {
-            let snap = fetch_snap(rt)
+            let snap = fetch_snap(rt, "none")
             let s = ""
             for c in snap.ctrs {
                 if c.ports.len() > 0 {
@@ -79,7 +83,7 @@ fn mcp_dispatch(name: str, args_raw: str) -> str needs { std.sys.Host } {
             } else if !valid_key(key) {
                 "Invalid container name: $key"
             } else if fetch_inspect(rt.socket, key) is .Some(ins) {
-                inspect_json(ins, ports_for(fetch_snap(rt.clone()), key))
+                inspect_json(ins, ports_for(fetch_snap(rt.clone(), "none"), key))
             } else {
                 "No such container: $key"
             }
@@ -110,9 +114,48 @@ fn mcp_dispatch(name: str, args_raw: str) -> str needs { std.sys.Host } {
                 }
             }
         }
+        "stack_action" => {
+            let stack = arg_str(args_raw, "stack")
+            let action = arg_str(args_raw, "action")
+            let confirm = arg_bool(args_raw, "confirm")
+            if stack.len() == 0 {
+                "Missing required argument: stack"
+            } else if !valid_key(stack) {
+                "Invalid stack name: $stack"
+            } else if action != "start" && action != "stop" && action != "restart" {
+                "Invalid action '$action' (expected start, stop or restart)"
+            } else if !confirm {
+                "Refusing to $action stack $stack without confirm=true. Tell the user exactly which containers will be affected (list_stacks), get their approval, then call again with confirm=true."
+            } else {
+                let snap = fetch_snap(rt.clone(), "none")
+                let members: Vec<Ctr> = []
+                for c in snap.ctrs {
+                    if c.project == stack {
+                        members.push(c.clone())
+                    }
+                }
+                if members.is_empty() {
+                    "No compose stack named $stack (see list_stacks)."
+                } else {
+                    let lines: Vec<str> = []
+                    let failed: u64 = 0
+                    for c in members {
+                        let resp = try { http_req(rt.socket, "POST", "/containers/${url_escape(c.id, false)}/$action")? }
+                            catch { _ => Resp { status: 0, body: "" } }
+                        if resp.status >= 200 && resp.status < 300 {
+                            lines.push("$action ${c.name}: ok")
+                        } else {
+                            failed += 1
+                            lines.push("$action ${c.name}: FAILED (HTTP ${resp.status})")
+                        }
+                    }
+                    "${std.text.join(lines, "\n")}${if failed > 0 { "\n$failed container(s) failed" } else { "" }}"
+                }
+            }
+        }
         "reclaim_execute" => {
             let confirm = arg_bool(args_raw, "confirm")
-            let snap = fetch_snap(rt.clone())
+            let snap = fetch_snap(rt.clone(), "none")
             let plan = reclaim_plan(snap)
             if !confirm {
                 "Refusing to reclaim without confirm=true. Preview first (reclaim_preview), show the user the exact items and bytes, get approval, then call with confirm=true. Volumes are never deleted via MCP.\n${plan_json(plan, false)}"
@@ -125,16 +168,18 @@ fn mcp_dispatch(name: str, args_raw: str) -> str needs { std.sys.Host } {
     }
 }
 
-fn run_mcp() -> u8 needs { std.sys.Host } {
+fn run_mcp() -> u8 needs { std.sys.Host, std.tasks.Tasks } {
     try {
         let empty = r#"{"type":"object","properties":{}}"#
         let container_schema = r#"{"type":"object","properties":{"container":{"type":"string","description":"Container name or ID"}},"required":["container"]}"#
         let logs_schema = r#"{"type":"object","properties":{"container":{"type":"string","description":"Container name or ID"},"grep":{"type":"string","description":"Only return log lines containing this text (case-insensitive)"}},"required":["container"]}"#
         let write_schema = r#"{"type":"object","properties":{"container":{"type":"string"},"confirm":{"type":"boolean","description":"Must be true, and only after the user approved this exact action"}},"required":["container","confirm"]}"#
+        let stack_schema = r#"{"type":"object","properties":{"stack":{"type":"string","description":"Compose project name (see list_stacks)"},"action":{"type":"string","enum":["start","stop","restart"]},"confirm":{"type":"boolean","description":"Must be true, and only after the user approved this exact action"}},"required":["stack","action","confirm"]}"#
         let reclaim_schema = r#"{"type":"object","properties":{"confirm":{"type":"boolean","description":"Must be true, and only after the user approved the reclaim_preview output"}},"required":["confirm"]}"#
         let catalog = mcp.Catalog.new(
             tools: [
                 mcp_tool("list_containers", "List containers with live RAM/CPU/disk, images, volumes and reclaimable bytes (JSON). Read-only.", empty)?,
+                mcp_tool("list_stacks", "List compose stacks (projects) with grouped containers, running count, RAM/CPU/disk per stack (JSON). Read-only.", empty)?,
                 mcp_tool("disk_report", "What is eating the disk: totals, layers, build cache, reclaimable bytes. Read-only.", empty)?,
                 mcp_tool("reclaim_preview", "Exact dry-run reclaim plan: items and bytes that would be deleted. Deletes nothing. Volumes listed separately and never deleted via MCP.", empty)?,
                 mcp_tool("port_map", "Host to container port map. Read-only.", empty)?,
@@ -144,6 +189,7 @@ fn run_mcp() -> u8 needs { std.sys.Host } {
                 mcp_tool("stop_container", "Stop a container. Requires confirm=true after user approval.", write_schema)?,
                 mcp_tool("start_container", "Start a container. Requires confirm=true after user approval.", write_schema)?,
                 mcp_tool("restart_container", "Restart a container. Requires confirm=true after user approval.", write_schema)?,
+                mcp_tool("stack_action", "Start, stop or restart every container in a compose stack. Requires confirm=true after user approval.", stack_schema)?,
                 mcp_tool("reclaim_execute", "Execute the reclaim plan (stopped containers, unused images, build cache). Requires confirm=true after user approved reclaim_preview. Never deletes volumes.", reclaim_schema)?,
             ],
         )?

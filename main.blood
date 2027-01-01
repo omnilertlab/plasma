@@ -2,11 +2,13 @@ namespace plasma
 
 // Plasma — Docker Desktop, minus the desktop.
 // A tiny native dashboard for Docker / Podman / Colima / OrbStack.
-// Talks HTTP/1.1 to the runtime's local Unix socket. No account, no
-// telemetry, no TLS, no shelling out to the docker CLI.
+// Talks HTTP/1.1 to the runtime endpoint: a local Unix socket by
+// default, plain tcp:// (no TLS client certs — trusted LAN only), or
+// ssh:// via the system ssh + `docker system dial-stdio`. No account,
+// no telemetry, no shelling out to the docker CLI.
 // Written in Blood (pinned 0.0.29, early pre-alpha upstream).
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 
 
 // ---------- main ----------
@@ -27,7 +29,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
         return 0
     }
     if o.cmd == "mcp" {
-        return provide { std.sys.Host } { run_mcp() }
+        return provide { std.sys.Host, std.tasks.PoolTasks } { run_mcp() }
     }
     if o.cmd == "" || o.cmd == "top" || o.cmd == "tui" {
         return provide {
@@ -51,7 +53,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
                 }
                 let rt_opt = resolve_runtime(o)
                 if rt_opt is .Some(rt) {
-                    let snap = fetch_snap(rt.clone())
+                    let snap = fetch_snap(rt.clone(), "none")
                     let exec_opts = parse_opts(["exec", outcome.exec_key])
                     let _ = cmd_exec(exec_opts, snap)
                 } else {
@@ -77,7 +79,15 @@ pub fn main() -> u8 needs { std.sys.Env } {
             return 3
         }
         let rt = rt_opt ?? Runtime { name: "", socket: "", version: "", api: "", os: "", arch: "" }
-        let snap = fetch_snap(rt.clone())
+        // Stats only where they are shown: ps/df/stacks pay for live
+        // RAM/CPU (full = two pipelined one-shot rounds, --fast = one);
+        // every other command skips stats entirely.
+        let snap_mode = if o.cmd == "ps" || o.cmd == "df" || o.cmd == "dashboard" || o.cmd == "stacks" {
+            if o.fast { "fast" } else { "full" }
+        } else {
+            "none"
+        }
+        let snap = fetch_snap(rt.clone(), snap_mode)
         match o.cmd {
             "ps" | "df" | "dashboard" => {
                 if o.json {
@@ -88,6 +98,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
                 0
             }
             "ports" => cmd_ports(snap, o),
+            "stacks" => cmd_stacks(snap, o),
             "reclaim" => cmd_reclaim(o, snap),
             "why" => {
                 if o.arg.len() == 0 {
@@ -201,8 +212,8 @@ test "reclaim plan excludes volumes by default" {
     let snap = Snap {
         rt: Runtime { name: "docker", socket: "/x", version: "1", api: "1.47", os: "linux", arch: "amd64" },
         ctrs: [
-            Ctr { id: "a", name: "run", image: "i", state: "running", status: "", project: "", service: "", size_rw: 100, ports: "", port_list: [], mem: 10, mem_limit: 0, cpu_x100: 0, net_rx: 0, net_tx: 0 },
-            Ctr { id: "b", name: "dead", image: "i", state: "exited", status: "", project: "", service: "", size_rw: 200, ports: "", port_list: [], mem: 0, mem_limit: 0, cpu_x100: 0, net_rx: 0, net_tx: 0 },
+            Ctr { id: "a", name: "run", image: "i", state: "running", status: "", project: "", service: "", size_rw: 100, ports: "", port_list: [], mem: 10, mem_limit: 0, cpu_x100: 0, cpu_known: false, net_rx: 0, net_tx: 0 },
+            Ctr { id: "b", name: "dead", image: "i", state: "exited", status: "", project: "", service: "", size_rw: 200, ports: "", port_list: [], mem: 0, mem_limit: 0, cpu_x100: 0, cpu_known: false, net_rx: 0, net_tx: 0 },
         ],
         imgs: [
             Img { id: "sha256:1", tags: "<none>", size: 300, containers: 0, dangling: true },
@@ -246,6 +257,7 @@ test "tui draw renders dashboard lines" {
         search_mode: false,
         search_text: "",
         log_key: "",
+        stack_names: [],
     }
     let app = tui.TestApp.new<Msg>(100, 20)
     app.draw { mut v => tui_draw(state, mut v) }
@@ -301,4 +313,72 @@ test "mcp confirm must be a real boolean true" {
     assert !arg_bool("{\"confirm\":\"yes\"}", "confirm")
     assert !arg_bool("{}", "confirm")
     assert !arg_bool("not json", "confirm")
+}
+
+test "endpoint parsing tcp ssh and injection" {
+    assert endpoint_kind("/var/run/docker.sock") == "unix"
+    assert endpoint_kind("tcp://127.0.0.1:2375") == "tcp"
+    assert endpoint_kind("ssh://user@vps.example") == "ssh"
+    assert endpoint_kind("npipe:////./pipe/docker") == "unsupported"
+    assert normalize_endpoint("unix:///run/docker.sock") == "/run/docker.sock"
+    assert normalize_endpoint("tcp://h:2375") == "tcp://h:2375"
+    let (host, port, err) = parse_tcp("tcp://192.0.2.10:2375")
+    assert host == "192.0.2.10" && port == 2375 && err.len() == 0
+    let (h6, p6, e6) = parse_tcp("tcp://[::1]:2375")
+    assert h6 == "::1" && p6 == 2375 && e6.len() == 0
+    assert parse_tcp("tcp://host").2.len() > 0
+    assert parse_tcp("tcp://host:99999").2.len() > 0
+    assert parse_tcp("tcp://:2375").2.len() > 0
+    let (target, sport, serr) = parse_ssh("ssh://deploy@vps.example.com:2222")
+    assert target == "deploy@vps.example.com" && sport == 2222 && serr.len() == 0
+    assert parse_ssh("ssh://vps.example.com").1 == 0
+    // ssh option injection and shell metacharacters are refused
+    assert parse_ssh("ssh://-oProxyCommand=evil").2.len() > 0
+    assert parse_ssh("ssh://user@-oProxyCommand=evil").2.len() > 0
+    assert parse_ssh("ssh://user@host;rm").2.len() > 0
+    assert parse_ssh("ssh://user@host/path").2.len() > 0
+    assert parse_ssh("ssh://user@host:99999").2.len() > 0
+    assert parse_ssh("ssh://").2.len() > 0
+    assert endpoint_error("https://host:2376").len() > 0
+    assert endpoint_error("ssh://user@host").len() == 0
+}
+
+test "cpu delta math and unknown window" {
+    let s = StatSample {
+        ok: true, mem: 0, mem_limit: 0,
+        cpu_total: 6000000000, pre_cpu: 0,
+        sys_total: 11000000000000, pre_sys: 0,
+        online: 8, net_rx: 0, net_tx: 0,
+    }
+    // cpu delta 1e9 over sys delta 1e12, 8 cpus -> 0.8% -> x100 = 80
+    assert cpu_between(5000000000, 10000000000000, s) == .Some(80)
+    // zeroed precpu (Docker one-shot) is unknown, never a fake 0
+    assert cpu_between(0, 0, s).is_none()
+    assert cpu_between(5000000000, 11000000000000, s).is_none()
+}
+
+test "stacks group compose projects with honest cpu" {
+    let snap = Snap {
+        rt: Runtime { name: "docker", socket: "/x", version: "1", api: "1.47", os: "linux", arch: "amd64" },
+        ctrs: [
+            Ctr { id: "a", name: "shop-web", image: "i", state: "running", status: "", project: "shop", service: "web", size_rw: 100, ports: "", port_list: [], mem: 1000, mem_limit: 0, cpu_x100: 150, cpu_known: true, net_rx: 0, net_tx: 0 },
+            Ctr { id: "b", name: "shop-db", image: "i", state: "running", status: "", project: "shop", service: "db", size_rw: 200, ports: "", port_list: [], mem: 2000, mem_limit: 0, cpu_x100: 250, cpu_known: true, net_rx: 0, net_tx: 0 },
+            Ctr { id: "c", name: "shop-worker", image: "i", state: "exited", status: "", project: "shop", service: "worker", size_rw: 300, ports: "", port_list: [], mem: 0, mem_limit: 0, cpu_x100: 0, cpu_known: false, net_rx: 0, net_tx: 0 },
+            Ctr { id: "d", name: "solo", image: "i", state: "running", status: "", project: "", service: "", size_rw: 400, ports: "", port_list: [], mem: 500, mem_limit: 0, cpu_x100: 0, cpu_known: false, net_rx: 0, net_tx: 0 },
+        ],
+        imgs: [],
+        vols: [],
+        layers_size: 0,
+        build_cache: 0,
+        build_cache_reclaimable: 0,
+    }
+    let stacks = stacks_of(snap)
+    assert stacks.len() == 1
+    assert stacks[0].project == "shop" && stacks[0].total == 3 && stacks[0].running == 2
+    assert stacks[0].mem == 3000 && stacks[0].disk == 600
+    assert stacks[0].cpu_known && stacks[0].cpu_x100 == 400
+    assert stacks[0].services.len() == 3
+    // --fast parsing
+    assert parse_opts(["ps", "--fast"]).fast
+    assert !parse_opts(["ps"]).fast
 }

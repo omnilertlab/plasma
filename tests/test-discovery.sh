@@ -81,10 +81,18 @@ rm -f "$FAKE_HOME/.docker/config.json"
 OUT="$(run_doctor "DOCKER_HOST=unix://$FAKE_HOME/.colima/default/docker.sock")"
 contains "$OUT" "\"socket\":\"$FAKE_HOME/.colima/default/docker.sock\""; check "DOCKER_HOST unix:// selected" $?
 OUT="$(run_doctor "DOCKER_HOST=tcp://192.0.2.10:2375")"
-contains "$OUT" "only speaks to local Unix sockets"; check "DOCKER_HOST tcp:// honest note" $?
+contains "$OUT" "plain-HTTP Docker API"; check "DOCKER_HOST tcp:// plaintext warning" $?
 contains "$OUT" "192.0.2.10"; [ $? -eq 0 ]; check "DOCKER_HOST tcp:// note names the host" $?
+contains "$OUT" "DOCKER_HOST: tcp://192.0.2.10:2375"; check "DOCKER_HOST tcp:// is a candidate" $?
+OUT="$(run_doctor "DOCKER_HOST=tcp://192.0.2.10:2375" "DOCKER_TLS_VERIFY=1")"
+contains "$OUT" "will not silently downgrade"; check "tcp+TLS refused, no silent downgrade" $?
+contains "$OUT" "DOCKER_HOST: tcp://"; [ $? -ne 0 ]; check "tcp+TLS not a candidate" $?
 OUT="$(run_doctor "DOCKER_HOST=ssh://user@vps.example")"
-contains "$OUT" "only speaks to local Unix sockets"; check "DOCKER_HOST ssh:// honest note" $?
+contains "$OUT" "DOCKER_HOST: ssh://user@vps.example"; check "DOCKER_HOST ssh:// is a candidate" $?
+OUT="$(run_doctor "DOCKER_HOST=ssh://-oProxyCommand=evil")"
+contains "$OUT" "bad ssh:// endpoint"; check "ssh option injection refused in doctor" $?
+OUT="$(run_doctor "DOCKER_HOST=npipe:////./pipe/docker")"
+contains "$OUT" "is not supported"; check "DOCKER_HOST npipe:// honest note" $?
 
 # 8. Tried-list ordering: context before default before desktop/orbstack/colima
 echo '{"currentContext": "colima"}' > "$FAKE_HOME/.docker/config.json"

@@ -53,6 +53,7 @@ jobs:
           bash tests/run-tests.sh ./plasma
           bash tests/test-discovery.sh ./plasma
           bash tests/test-adversarial.sh ./plasma
+          bash tests/test-transport.sh ./plasma
 
       - name: Real-daemon test (Linux runner, real Docker)
         if: runner.os == 'Linux'
@@ -74,6 +75,40 @@ jobs:
           printf 'piped\n' | ./plasma exec plasma-ci-web cat
           if ./plasma exec plasma-ci-oom echo nope; then echo 'exec into stopped container must fail'; exit 1; fi
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | timeout 5 ./plasma mcp | head -c 500; echo
+          echo "== compose stack (labelled containers) =="
+          docker run -d --name plasma-ci-stack-web --label com.docker.compose.project=plasma-ci-stack --label com.docker.compose.service=web nginx:alpine
+          docker run -d --name plasma-ci-stack-db --label com.docker.compose.project=plasma-ci-stack --label com.docker.compose.service=db alpine:3.20 sleep 600 || docker run -d --name plasma-ci-stack-db --label com.docker.compose.project=plasma-ci-stack --label com.docker.compose.service=db nginx:alpine
+          ./plasma stacks
+          ./plasma stacks plasma-ci-stack
+          ./plasma stacks --json | python3 -c "import json,sys; d=json.load(sys.stdin); st=[x for x in d['stacks'] if x['project']=='plasma-ci-stack'][0]; assert st['containers']==2 and st['running']==2, st; print('stack json ok', st)"
+          ./plasma ps --fast --json > /dev/null && echo "ps --fast ok"
+          ./plasma restart plasma-ci-stack
+          printf '%s\n%s\n%s\n%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_stacks","arguments":{}}}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stack_action","arguments":{"stack":"plasma-ci-stack","action":"restart"}}}' | timeout 10 ./plasma mcp | grep -E "plasma-ci-stack|Refusing to restart stack"
+          echo "== tcp:// endpoint (byte proxy to the real daemon socket) =="
+          cat > /tmp/plasma-tcp-proxy.py <<'PY'
+          import socket, threading
+          srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          srv.bind(("127.0.0.1", 12375)); srv.listen(64)
+          def pump(a, b):
+              try:
+                  while True:
+                      d = a.recv(65536)
+                      if not d: break
+                      b.sendall(d)
+              except OSError: pass
+              try: b.shutdown(socket.SHUT_WR)
+              except OSError: pass
+          while True:
+              c, _ = srv.accept()
+              u = socket.socket(socket.AF_UNIX); u.connect("/var/run/docker.sock")
+              threading.Thread(target=pump, args=(c, u), daemon=True).start()
+              threading.Thread(target=pump, args=(u, c), daemon=True).start()
+          PY
+          python3 /tmp/plasma-tcp-proxy.py &
+          sleep 1
+          DOCKER_HOST=tcp://127.0.0.1:12375 ./plasma doctor
+          DOCKER_HOST=tcp://127.0.0.1:12375 ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['endpoint_kind']=='tcp'; print('tcp containers:', len(d['containers']))"
+          DOCKER_HOST=tcp://127.0.0.1:12375 ./plasma exec plasma-ci-web echo hello-over-real-tcp
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
@@ -164,13 +199,14 @@ jobs:
           docker build -t plasma:ci .
           docker images plasma:ci
           docker run --rm plasma:ci version
-      - name: Trial via read-only socket mount (the README one-liner)
+      - name: Trial via socket mount (the README one-liner; :ro does NOT make the API read-only)
         run: |
           docker run -d --name plasma-img-web nginx:alpine
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci doctor
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); names=[c['name'] for c in d['containers']]; print(names); assert 'plasma-img-web' in names"
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci exec plasma-img-web echo exec-from-image-works
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci reclaim --dry-run
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci stacks
 
   bench-real:
     name: Real-daemon benchmark vs lazydocker (20 containers, 60s)
@@ -201,10 +237,38 @@ jobs:
           docker ps --format '{{.Names}}' | wc -l
           PLASMA_BIN=./plasma LAZYDOCKER_BIN=/tmp/lazydocker BENCH_SECONDS=60 \
             python3 scripts/bench-real.py | tee bench-real.txt
+          echo "== ps latency, 20 real containers (v0.4 pipelined one-shot stats) =="
+          python3 - <<'PY' | tee ps-latency.txt
+          import json, statistics, subprocess, time
+          def timed(args, n=7):
+              ts = []
+              for _ in range(n):
+                  t0 = time.perf_counter()
+                  out = subprocess.run(["./plasma"] + args, capture_output=True, text=True, timeout=60)
+                  ts.append((time.perf_counter() - t0) * 1000)
+                  assert out.returncode == 0, out.stderr
+              return statistics.median(ts), ts, out.stdout
+          med, ts, out = timed(["ps", "--json"])
+          d = json.loads(out)
+          running = [c for c in d["containers"] if c["state"] == "running"]
+          print(f"ps full median {med:.0f} ms (runs {[round(t) for t in ts]}) containers={len(d['containers'])} running={len(running)} cpu_known={sum(1 for c in running if c['cpu_known'])}/{len(running)}")
+          med_fast, ts_fast, out_fast = timed(["ps", "--fast", "--json"])
+          print(f"ps --fast median {med_fast:.0f} ms (runs {[round(t) for t in ts_fast]})")
+          med_doc, ts_doc, _ = timed(["doctor"])
+          print(f"doctor median {med_doc:.0f} ms (runs {[round(t) for t in ts_doc]})")
+          med_stacks, _, _ = timed(["stacks", "--json"])
+          print(f"stacks median {med_stacks:.0f} ms")
+          assert len(running) >= 20
+          assert med_fast < 500, f"ps --fast median {med_fast:.0f} ms >= 500 ms target"
+          assert med < 500, f"ps full median {med:.0f} ms >= 500 ms target"
+          print("ps latency target met: full and --fast medians < 500 ms at 20+ containers")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: bench-real
-          path: bench-real.txt
+          path: |
+            bench-real.txt
+            ps-latency.txt
 
   record:
     name: Interactive TUI + MCP recording (real Docker, PTY)
@@ -262,3 +326,75 @@ jobs:
           nix build .#default --print-build-logs
           ./result/bin/plasma version
           nix run . -- version
+
+  ssh-real:
+    name: Real ssh:// endpoint (sshd + docker system dial-stdio)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build --release --opt=z --lto=full -o plasma
+          ./plasma version
+      - name: Start sshd on 127.0.0.1:2222 with key auth for the runner user
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server
+          sudo ssh-keygen -A
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          sudo mkdir -p /run/sshd
+          sudo /usr/sbin/sshd -p 2222 -o PasswordAuthentication=no -o PubkeyAuthentication=yes -o StrictModes=no
+          ssh-keyscan -p 2222 127.0.0.1 >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -p 2222 -o BatchMode=yes "$(whoami)@127.0.0.1" docker version --format '{{.Server.Version}}'
+      - name: Plasma over ssh:// (doctor, ps, stacks, exec)
+        run: |
+          docker run -d --name plasma-ssh-web --label com.docker.compose.project=plasma-ssh-stack --label com.docker.compose.service=web nginx:alpine
+          export DOCKER_HOST="ssh://$(whoami)@127.0.0.1:2222"
+          ./plasma doctor
+          ./plasma ps
+          ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['endpoint_kind']=='ssh'; names=[c['name'] for c in d['containers']]; assert 'plasma-ssh-web' in names, names; print('ssh containers:', names)"
+          ./plasma stacks plasma-ssh-stack
+          ./plasma exec plasma-ssh-web echo hello-over-real-ssh
+          ./plasma exec plasma-ssh-web sh -c 'exit 7' && exit 1 || [ $? -eq 7 ]
+          printf 'piped-over-ssh\n' | ./plasma exec plasma-ssh-web cat
+          printf 'echo in-ssh-shell\nexit 5\n' | ./plasma exec plasma-ssh-web || [ $? -eq 5 ]
+
+  windows-attempt:
+    # Documented blocker, not a supported platform: Blood 0.0.29
+    # rejects the POSIX fcntl/poll surface Plasma's exec pump uses
+    # when targeting x86_64-pc-windows-msvc. This job records the
+    # exact error on every push; it is expected to "fail" the build
+    # step and must not block the pipeline. Do not claim Windows.
+    name: Windows build attempt (documented blocker)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Attempt x86_64-pc-windows-msvc build (expected to be rejected)
+        env:
+          BLOOD_CPU: generic
+        run: |
+          set +e
+          blood build --release --opt=z --target x86_64-pc-windows-msvc -o plasma.exe 2>&1 | tee windows-build.log
+          echo "blood exit: ${PIPESTATUS[0]}"
+          if [ -f plasma.exe ]; then echo "UNEXPECTED: windows binary built — update README/SECURITY"; ls -lh plasma.exe; else echo "confirmed: no Windows binary (see error above)"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-build-log
+          path: windows-build.log

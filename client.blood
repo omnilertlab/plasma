@@ -73,36 +73,178 @@ fn dechunk(body: str) -> str {
     out_b.into_str_lossy()
 }
 
+
+// ---------- endpoint transport: unix path | tcp://host:port | ssh://[user@]host[:port] ----------
+//
+// Runtime.socket holds an endpoint string. A plain path is a Unix
+// socket (the common case). tcp:// dials the daemon API directly
+// (plain HTTP — TLS client certs are NOT supported; use ssh:// or a
+// socket-proxy for encrypted remote access, doctor says so plainly).
+// ssh:// spawns the system ssh and speaks HTTP through
+// `docker system dial-stdio` on the remote host, exactly like the
+// docker CLI's ssh contexts. No shell is involved on either side:
+// ssh is exec'd with an argv array and the remote command is fixed.
+
+fn endpoint_kind(ep: str) -> str {
+    if ep.starts_with("tcp://") {
+        "tcp"
+    } else if ep.starts_with("ssh://") {
+        "ssh"
+    } else if ep.contains("://") {
+        "unsupported"
+    } else {
+        "unix"
+    }
+}
+
+// Accept unix:///path anywhere an endpoint is given (--socket,
+// PLASMA_SOCKET) and normalise to the plain path used internally.
+fn normalize_endpoint(ep: str) -> str {
+    if ep.starts_with("unix://") && ep.len() > 7 {
+        ep[7..ep.len()].clone()
+    } else {
+        ep.clone()
+    }
+}
+
+// Human note when an endpoint string itself is unusable, "" when fine.
+fn endpoint_error(ep: str) -> str {
+    let kind = endpoint_kind(ep)
+    if kind == "tcp" {
+        let (_, _, err) = parse_tcp(ep)
+        err
+    } else if kind == "ssh" {
+        let (_, _, err) = parse_ssh(ep)
+        err
+    } else if kind == "unsupported" {
+        "unsupported endpoint '$ep' (Plasma speaks a Unix socket path, tcp://host:port plain, and ssh://[user@]host[:port])"
+    } else {
+        ""
+    }
+}
+
+// Parse tcp://host:port (host may be [ipv6]). Returns (host, port, error).
+fn parse_tcp(ep: str) -> (str, u64, str) {
+    let rest = ep[6..ep.len()].clone()
+    // strip any trailing path
+    let slash = try { rest.find("/")? } catch { _ => rest.len() }
+    let authority = rest[0..slash].clone()
+    if authority.starts_with("[") {
+        let close = try { authority.find("]")? } catch { _ => 0 }
+        if close == 0 || close + 2 > authority.len() {
+            return ("", 0, "bad tcp:// endpoint '$ep' (expected tcp://host:port)")
+        }
+        let host = authority[1..close].clone()
+        let port = parse_u64(authority[close + 2..authority.len()].clone())
+        if port == 0 || port > 65535 {
+            return ("", 0, "bad tcp:// port in '$ep'")
+        }
+        return (host, port, "")
+    }
+    let colon = try { authority.find(":")? } catch { _ => authority.len() }
+    if colon >= authority.len() {
+        return ("", 0, "bad tcp:// endpoint '$ep' (expected tcp://host:port)")
+    }
+    let host = authority[0..colon].clone()
+    let port = parse_u64(authority[colon + 1..authority.len()].clone())
+    if host.len() == 0 || port == 0 || port > 65535 {
+        return ("", 0, "bad tcp:// endpoint '$ep' (expected tcp://host:port)")
+    }
+    (host, port, "")
+}
+
+// Parse ssh://[user@]host[:port]. Returns (user@host, port, error).
+// user/host are restricted to a safe charset and may not start with
+// '-' (ssh option injection), even though we exec without a shell.
+fn parse_ssh(ep: str) -> (str, u64, str) {
+    let rest = ep[6..ep.len()].clone()
+    let slash = try { rest.find("/")? } catch { _ => rest.len() }
+    if slash < rest.len() && slash + 1 < rest.len() {
+        return ("", 0, "ssh:// endpoint with a path ('$ep') is not supported — Plasma uses the remote host's default Docker socket via `docker system dial-stdio`")
+    }
+    let authority = rest[0..slash].clone()
+    let hostport = authority.clone()
+    let port: u64 = 0
+    // split :port (last colon, but not inside [ipv6])
+    if hostport.starts_with("[") || hostport.contains("@[") {
+        return ("", 0, "ssh:// IPv6 literal endpoints are not supported yet ('$ep') — use a hostname")
+    }
+    let colon = try { hostport.find(":")? } catch { _ => hostport.len() }
+    let target = hostport.clone()
+    if colon < hostport.len() {
+        target = hostport[0..colon].clone()
+        port = parse_u64(hostport[colon + 1..hostport.len()].clone())
+        if port == 0 || port > 65535 {
+            return ("", 0, "bad ssh:// port in '$ep'")
+        }
+    }
+    if target.len() == 0 || target.starts_with("-") {
+        return ("", 0, "bad ssh:// endpoint '$ep' (expected ssh://[user@]host[:port])")
+    }
+    for b in std.bytes.of_str(target) {
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 64
+        if !ok {
+            return ("", 0, "bad character in ssh:// endpoint '$ep'")
+        }
+    }
+    // user part (before @) also may not start with '-'
+    let at = try { target.find("@")? } catch { _ => target.len() }
+    if at < target.len() && (at == 0 || target[at + 1..target.len()].starts_with("-")) {
+        return ("", 0, "bad ssh:// endpoint '$ep'")
+    }
+    (target, port, "")
+}
+
+fn connect_endpoint(ep: str) -> std.os.Fd
+    needs { std.sys.Host }
+    fails { std.sys.IoError }
+{
+    let kind = endpoint_kind(ep)
+    if kind == "tcp" {
+        let (host, port, err) = parse_tcp(ep)
+        if err.len() > 0 {
+            // surface as a connect failure; doctor prints the parse note
+            return std.sys.Unix.connect("/nonexistent/plasma-bad-tcp-endpoint")?
+        }
+        let addr = try {
+            std.sys.SocketAddr.parse_ip(host, port.to_u16())?
+        } catch {
+            _ => {
+                let resolved = try { std.sys.Dns.resolve(host)? } catch { _ => [] }
+                if resolved.is_empty() {
+                    return std.sys.Unix.connect("/nonexistent/plasma-dns-failed")?
+                }
+                try {
+                    std.sys.SocketAddr.parse_ip(resolved[0], port.to_u16())?
+                } catch {
+                    _ => return std.sys.Unix.connect("/nonexistent/plasma-dns-failed")?
+                }
+            }
+        }
+        return std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    }
+    std.sys.Unix.connect(ep)?
+}
+
 fn http_req(socket: str, method: str, path: str) -> Resp
-    needs { std.sys.Unix, std.sys.Net }
+    needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed }
 {
     http_req_body(socket, method, path, "")?
 }
 
-// Same, with a JSON request body (exec create/start). An empty body
-// sends no Content-Type/Content-Length, exactly like http_req always did.
-fn http_req_body(socket: str, method: str, path: str, body: str) -> Resp
-    needs { std.sys.Unix, std.sys.Net }
-    fails { std.sys.IoError, std.Malformed }
-{
-    let fd = std.sys.Unix.connect(socket)?
-    defer std.sys.Net.close_quiet(move fd)
+fn build_http_req(method: str, path: str, body: str) -> str {
     let req = "$method $path HTTP/1.1\r\nHost: docker\r\nUser-Agent: plasma/$VERSION\r\nConnection: close\r\n"
     if body.len() > 0 {
         req.push("Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n")
     }
     req.push("\r\n")
     req.push(body.clone())
-    std.sys.Net.send(fd, std.bytes.of_str(req))?
-    let buf = std.bytes.Bytes.new()
-    loop {
-        let n = std.sys.Net.recv_upto(fd, mut buf, 65536)?
-        if n == 0 {
-            break
-        }
-    }
-    let raw = buf.into_str_lossy()
+    req
+}
+
+fn parse_http_resp(raw: str) -> Resp {
     let split = try { raw.find("\r\n\r\n")? } catch { _ => raw.len() }
     let head = if split <= raw.len() { raw[0..split].clone() } else { raw.clone() }
     let mut_body = if split + 4 <= raw.len() { raw[split + 4..raw.len()].clone() } else { "" }
@@ -120,6 +262,213 @@ fn http_req_body(socket: str, method: str, path: str, body: str) -> Resp
         mut_body
     }
     Resp { status, body: resp_body }
+}
+
+// Is a raw HTTP response complete? (for the ssh pipe, where EOF may
+// lag behind the response because ssh keeps the channel open)
+fn http_complete(raw: str) -> bool {
+    let split = try { raw.find("\r\n\r\n")? } catch { _ => return false }
+    let head = raw[0..split].clone()
+    let body = if split + 4 <= raw.len() { raw[split + 4..raw.len()].clone() } else { "" }
+    if contains_ci(head, "transfer-encoding: chunked") {
+        return body.ends_with("0\r\n\r\n") || body.contains("\r\n0\r\n\r\n")
+    }
+    for line in head.lines() {
+        if contains_ci(line, "content-length:") {
+            let colon = try { line.find(":")? } catch { _ => 0 }
+            let want = parse_u64(line[colon + 1..line.len()].clone())
+            return body.len() >= want
+        }
+    }
+    false
+}
+
+// Spawn system ssh running `docker system dial-stdio` on the remote
+// host. BatchMode=yes: Plasma never prompts for passwords/host keys —
+// auth and host-key checking are inherited from your ssh config and
+// agent, and must already work non-interactively
+// (`ssh user@host docker version`). No shell on either side: argv
+// array locally, fixed remote command. Returns .None on spawn failure
+// or a bad endpoint (callers surface endpoint_error).
+fn spawn_ssh(ep: str) -> Option<std.sys.IoChild> needs { std.sys.Host } {
+    let (target, port, err) = parse_ssh(ep)
+    if err.len() > 0 {
+        return .None
+    }
+    let cmd = std.sys.command("ssh")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "BatchMode=yes")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "ConnectTimeout=10")
+    if port > 0 {
+        std.sys.arg(mut cmd, "-p")
+        std.sys.arg(mut cmd, "$port")
+    }
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, target)
+    std.sys.arg(mut cmd, "docker")
+    std.sys.arg(mut cmd, "system")
+    std.sys.arg(mut cmd, "dial-stdio")
+    try {
+        .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)
+    } catch {
+        _ => .None
+    }
+}
+
+fn http_req_ssh(ep: str, req: str) -> Resp needs { std.sys.Host } {
+    let (target, _port, err) = parse_ssh(ep)
+    if err.len() > 0 {
+        return Resp { status: 0, body: err }
+    }
+    let child = match spawn_ssh(ep) {
+        .Some(c) => c,
+        .None => return Resp { status: 0, body: "could not spawn system ssh (is OpenSSH installed and on PATH?)" },
+    }
+    let wrote = try {
+        std.sys.IoChild.write_all(mut child, std.bytes.of_str(req))?
+        true
+    } catch { _ => false }
+    if !wrote {
+        std.sys.IoChild.abort(move child)
+        return Resp { status: 0, body: "ssh to $target failed while sending (check `ssh $target docker version` works non-interactively)" }
+    }
+    let buf = std.bytes.Bytes.new()
+    let rounds: u64 = 0
+    loop {
+        let n = try {
+            std.sys.IoChild.read_stdout_within(mut child, mut buf, 5000000000)?
+        } catch { _ => 0 }
+        rounds += 1
+        if n == 0 {
+            break
+        }
+        if http_complete(bytes_lossy(buf.view_of().to_vec())) {
+            break
+        }
+        if rounds > 120 {
+            break
+        }
+    }
+    let raw = buf.into_str_lossy()
+    if raw.len() == 0 {
+        let ebuf = std.bytes.Bytes.new()
+        let _ = try {
+            std.sys.IoChild.read_stderr_within(mut child, mut ebuf, 300000000)?
+        } catch { _ => 0 }
+        let emsg = ebuf.into_str_lossy().trim()
+        std.sys.IoChild.abort(move child)
+        return Resp {
+            status: 0,
+            body: "ssh to $target returned no Docker API response${if emsg.len() > 0 { ": $emsg" } else { " (check `ssh $target docker version` works non-interactively)" }}",
+        }
+    }
+    std.sys.IoChild.abort(move child)
+    parse_http_resp(raw)
+}
+
+fn http_req_body(socket: str, method: str, path: str, body: str) -> Resp
+    needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed }
+{
+    let req = build_http_req(method, path, body)
+    if endpoint_kind(socket) == "ssh" {
+        return http_req_ssh(socket, req)
+    }
+    if endpoint_kind(socket) == "unsupported" {
+        return Resp { status: 0, body: "unsupported endpoint '$socket'" }
+    }
+    let fd = connect_endpoint(socket)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(req))?
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut buf, 65536)?
+        if n == 0 {
+            break
+        }
+    }
+    parse_http_resp(buf.into_str_lossy())
+}
+
+struct Req {
+    method: str
+    path: str
+}
+
+// Pipelined multi-request: open every connection and send every
+// request first, then read the responses. The daemon handles each
+// connection concurrently, so N stats calls cost ~one call's latency
+// instead of N — without needing threads (Blood's Unix service is not
+// shareable across PoolTasks workers; the daemon is the thread pool).
+// Batches of 32 bound open fds. ssh:// falls back to sequential
+// (each request is its own ssh + dial-stdio).
+fn http_multi(socket: str, reqs: Vec<Req>) -> Vec<Resp> needs { std.sys.Host } {
+    let out: Vec<Resp> = []
+    if endpoint_kind(socket) == "ssh" || endpoint_kind(socket) == "unsupported" {
+        for r in reqs {
+            let resp = try { http_req(socket, r.method, r.path)? }
+                catch { _ => Resp { status: 0, body: "" } }
+            out.push(resp)
+        }
+        return out
+    }
+    let i: u64 = 0
+    while i < reqs.len() {
+        let batch_end = if i + 32 < reqs.len() { i + 32 } else { reqs.len() }
+        let fds: Vec<Option<std.os.Fd>> = []
+        let j = i
+        while j < batch_end {
+            let r = reqs[j]
+            let conn: Option<std.os.Fd> = try { .Some(connect_endpoint(socket)?) } catch { _ => .None }
+            let fd_opt: Option<std.os.Fd> = match move conn {
+                .Some(fd) => {
+                    let sent = try {
+                        std.sys.Net.send(fd, std.bytes.of_str(build_http_req(r.method, r.path, "")))?
+                        true
+                    } catch { _ => false }
+                    if sent {
+                        .Some(fd)
+                    } else {
+                        std.sys.Net.close_quiet(move fd)
+                        .None
+                    }
+                }
+                .None => .None,
+            }
+            fds.push(fd_opt)
+            j += 1
+        }
+        let k: u64 = 0
+        while k < fds.len() {
+            let fd_taken = std.mem.replace(mut fds[k], .None)
+            let resp = match move fd_taken {
+                .Some(fd) => {
+                    let buf = std.bytes.Bytes.new()
+                    loop {
+                        let n = try { std.sys.Net.recv_upto(fd, mut buf, 65536)? }
+                            catch { _ => 0 }
+                        if n == 0 {
+                            break
+                        }
+                    }
+                    std.sys.Net.close_quiet(move fd)
+                    parse_http_resp(buf.into_str_lossy())
+                }
+                .None => Resp { status: 0, body: "" },
+            }
+            out.push(resp)
+            k += 1
+        }
+        for leftover in move fds {
+            match move leftover {
+                .Some(fd) => std.sys.Net.close_quiet(move fd),
+                .None => (),
+            }
+        }
+        i = batch_end
+    }
+    out
 }
 
 // Strip Docker's 8-byte multiplexed log frame headers when present.
@@ -224,18 +573,47 @@ fn docker_context() -> (str, str) needs { std.sys.Env, std.sys.Fs } {
 
 // Human-readable notes about discovery inputs Plasma cannot honour
 // (shown by `plasma doctor` instead of silently ignoring them).
+fn tls_requested() -> bool needs { std.sys.Env } {
+    let v = std.sys.Env.var("DOCKER_TLS_VERIFY") ?? ""
+    let certs = std.sys.Env.var("DOCKER_CERT_PATH") ?? ""
+    (v.len() > 0 && v != "0") || certs.len() > 0
+}
+
 fn discovery_notes() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let notes: Vec<str> = []
     if std.sys.Env.var("DOCKER_HOST") is .Some(dh) {
-        if dh.len() > 0 && !dh.starts_with("unix://") {
-            notes.push("DOCKER_HOST=$dh is set, but Plasma only speaks to local Unix sockets — tcp://, ssh:// and npipe:// hosts are not supported yet. Unset it, or point PLASMA_SOCKET at a local socket.")
+        if dh.starts_with("tcp://") {
+            let (_, _, err) = parse_tcp(dh)
+            if err.len() > 0 {
+                notes.push(err)
+            } else if tls_requested() {
+                notes.push("DOCKER_HOST=$dh with DOCKER_TLS_VERIFY/DOCKER_CERT_PATH set: Plasma speaks plain tcp:// only (no TLS client certs yet) and will not silently downgrade — unset TLS for a trusted LAN daemon, or use ssh://user@host (encrypted, no daemon TCP port needed).")
+            } else {
+                notes.push("DOCKER_HOST=$dh: plain-HTTP Docker API — anyone who can reach that port has root-equivalent daemon access. Prefer ssh://user@host on untrusted networks.")
+            }
+        } else if dh.starts_with("ssh://") {
+            let (_, _, err) = parse_ssh(dh)
+            if err.len() > 0 {
+                notes.push(err)
+            }
+        } else if dh.len() > 0 && !dh.starts_with("unix://") {
+            notes.push("DOCKER_HOST=$dh is not supported (Plasma speaks unix://, tcp:// plain, and ssh:// via system ssh; npipe:// and https:// are not supported yet).")
         }
     }
     let (ctx_name, ctx_host) = docker_context()
     if ctx_name.len() > 0 && ctx_host.len() == 0 {
         notes.push("Docker context '$ctx_name' is active but Plasma could not resolve its endpoint from ~/.docker/contexts/meta — falling back to socket probing.")
-    } else if ctx_host.len() > 0 && !ctx_host.starts_with("unix://") {
-        notes.push("Docker context '$ctx_name' points at $ctx_host, but Plasma only speaks to local Unix sockets — falling back to socket probing.")
+    } else if ctx_host.len() > 0
+        && !ctx_host.starts_with("unix://")
+        && !ctx_host.starts_with("tcp://")
+        && !ctx_host.starts_with("ssh://") {
+        notes.push("Docker context '$ctx_name' points at $ctx_host, which Plasma cannot speak (unix/tcp/ssh only) — falling back to socket probing.")
+    } else if ctx_host.starts_with("tcp://") {
+        if tls_requested() {
+            notes.push("Docker context '$ctx_name' is $ctx_host with DOCKER_TLS_VERIFY/DOCKER_CERT_PATH set: Plasma speaks plain tcp:// only (no TLS client certs yet) and will not silently downgrade — unset TLS for a trusted LAN daemon, or use an ssh:// context.")
+        } else {
+            notes.push("Docker context '$ctx_name' is $ctx_host: plain-HTTP Docker API — anyone who can reach that port has root-equivalent daemon access. Prefer an ssh:// context on untrusted networks.")
+        }
     }
     notes
 }
@@ -256,12 +634,17 @@ fn candidates() -> Vec<Candidate> needs { std.sys.Env, std.sys.Fs } {
     let uid = std.sys.Env.var("UID") ?? ""
     if std.sys.Env.var("PLASMA_SOCKET") is .Some(s) {
         if s.len() > 0 {
-            push_candidate(mut list, "custom", s, "PLASMA_SOCKET")
+            push_candidate(mut list, "custom", normalize_endpoint(s), "PLASMA_SOCKET")
         }
     }
     if std.sys.Env.var("DOCKER_HOST") is .Some(dh) {
         if dh.starts_with("unix://") && dh.len() > 7 {
             push_candidate(mut list, "docker", dh[7..dh.len()].clone(), "DOCKER_HOST")
+        } else if dh.starts_with("tcp://") && !tls_requested() {
+            // plain tcp only; with TLS requested we refuse rather than downgrade
+            push_candidate(mut list, "docker-tcp", dh, "DOCKER_HOST")
+        } else if dh.starts_with("ssh://") {
+            push_candidate(mut list, "docker-ssh", dh, "DOCKER_HOST")
         }
     }
     // Active Docker context (Docker Desktop, OrbStack and Colima all
@@ -269,6 +652,10 @@ fn candidates() -> Vec<Candidate> needs { std.sys.Env, std.sys.Fs } {
     let (ctx_name, ctx_host) = docker_context()
     if ctx_host.starts_with("unix://") && ctx_host.len() > 7 {
         push_candidate(mut list, "docker", ctx_host[7..ctx_host.len()].clone(), "Docker context '$ctx_name'")
+    } else if ctx_host.starts_with("tcp://") && !tls_requested() {
+        push_candidate(mut list, "docker-tcp", ctx_host, "Docker context '$ctx_name'")
+    } else if ctx_host.starts_with("ssh://") {
+        push_candidate(mut list, "docker-ssh", ctx_host, "Docker context '$ctx_name'")
     }
     // Docker Desktop / plain dockerd
     push_candidate(mut list, "docker", "/var/run/docker.sock", "default")
@@ -299,7 +686,7 @@ struct Runtime {
     arch: str
 }
 
-fn probe(c: Candidate) -> Option<Runtime> needs { std.sys.Unix, std.sys.Net } {
+fn probe(c: Candidate) -> Option<Runtime> needs { std.sys.Host } {
     let resp = try { http_req(c.socket, "GET", "/version")? } catch { _ => return .None }
     if resp.status != 200 {
         return .None
@@ -319,7 +706,7 @@ fn probe(c: Candidate) -> Option<Runtime> needs { std.sys.Unix, std.sys.Net } {
     })
 }
 
-fn detect() -> Option<Runtime> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+fn detect() -> Option<Runtime> needs { std.sys.Host } {
     for c in candidates() {
         if probe(c) is .Some(rt) {
             return .Some(rt)
@@ -344,6 +731,7 @@ struct Ctr {
     mem: u64
     mem_limit: u64
     cpu_x100: u64
+    cpu_known: bool
     net_rx: u64
     net_tx: u64
 }
@@ -406,14 +794,10 @@ fn arr_len(body: str) -> u64 {
     n
 }
 
-fn fetch_ctrs(socket: str) -> Vec<Ctr> needs { std.sys.Unix, std.sys.Net } {
+fn parse_ctrs(body: str) -> Vec<Ctr> {
     let list: Vec<Ctr> = []
-    let resp = try { http_req(socket, "GET", "/containers/json?all=1&size=1")? } catch { _ => return list }
-    if resp.status != 200 {
-        return list
-    }
-    let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
-    let n = arr_len(resp.body)
+    let cur = std.json.Cursor.new(std.bytes.of_str(body))
+    let n = arr_len(body)
     for i in 0..n {
         let item = try { cur.index(i)? } catch { _ => continue }
         let name = try {
@@ -481,6 +865,7 @@ fn fetch_ctrs(socket: str) -> Vec<Ctr> needs { std.sys.Unix, std.sys.Net } {
             mem: 0,
             mem_limit: 0,
             cpu_x100: 0,
+            cpu_known: false,
             net_rx: 0,
             net_tx: 0,
         })
@@ -488,56 +873,181 @@ fn fetch_ctrs(socket: str) -> Vec<Ctr> needs { std.sys.Unix, std.sys.Net } {
     list
 }
 
-fn fetch_stats(socket: str, mut ctrs: Vec<Ctr>) needs { std.sys.Unix, std.sys.Net } {
-    for c in mut ctrs {
-        if c.state != "running" {
-            continue
-        }
-        let resp = try { http_req(socket, "GET", "/containers/${url_escape(c.id, false)}/stats?stream=false")? } catch { _ => continue }
-        if resp.status != 200 {
-            continue
-        }
-        let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
-        let usage = try { cur.field("memory_stats")?.u64_or("usage", 0)? } catch { _ => 0 }
-        let inactive = try {
-            cur.field("memory_stats")?.field("stats")?.u64_or("inactive_file", 0)?
-        } catch { _ => 0 }
-        c.mem = if usage > inactive { usage - inactive } else { usage }
-        c.mem_limit = try { cur.field("memory_stats")?.u64_or("limit", 0)? } catch { _ => 0 }
-        // CPU%: (cpu_delta / system_delta) * online_cpus * 100
-        let cpu_total = try {
-            cur.field("cpu_stats")?.field("cpu_usage")?.u64_or("total_usage", 0)?
-        } catch { _ => 0 }
-        let pre_cpu = try {
-            cur.field("precpu_stats")?.field("cpu_usage")?.u64_or("total_usage", 0)?
-        } catch { _ => 0 }
-        let sys_total = try { cur.field("cpu_stats")?.u64_or("system_cpu_usage", 0)? } catch { _ => 0 }
-        let pre_sys = try { cur.field("precpu_stats")?.u64_or("system_cpu_usage", 0)? } catch { _ => 0 }
-        let online = try { cur.field("cpu_stats")?.u64_or("online_cpus", 1)? } catch { _ => 1 }
-        if sys_total > pre_sys && cpu_total >= pre_cpu {
-            let cpu_delta = cpu_total - pre_cpu
-            let sys_delta = sys_total - pre_sys
-            let cpus = if online == 0 { 1 } else { online }
-            c.cpu_x100 = cpu_delta * cpus * 10000 / sys_delta
-        }
-        // network totals (sum interfaces we can see: eth0 is the common case)
-        c.net_rx = try {
-            cur.field("networks")?.field("eth0")?.u64_or("rx_bytes", 0)?
-        } catch { _ => 0 }
-        c.net_tx = try {
-            cur.field("networks")?.field("eth0")?.u64_or("tx_bytes", 0)?
-        } catch { _ => 0 }
+struct StatSample {
+    ok: bool
+    mem: u64
+    mem_limit: u64
+    cpu_total: u64
+    pre_cpu: u64
+    sys_total: u64
+    pre_sys: u64
+    online: u64
+    net_rx: u64
+    net_tx: u64
+}
+
+fn parse_stat(resp: Resp) -> StatSample {
+    let s = StatSample {
+        ok: false, mem: 0, mem_limit: 0, cpu_total: 0, pre_cpu: 0,
+        sys_total: 0, pre_sys: 0, online: 1, net_rx: 0, net_tx: 0,
+    }
+    if resp.status != 200 {
+        return s
+    }
+    let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
+    let usage = try { cur.field("memory_stats")?.u64_or("usage", 0)? } catch { _ => 0 }
+    let inactive = try {
+        cur.field("memory_stats")?.field("stats")?.u64_or("inactive_file", 0)?
+    } catch { _ => 0 }
+    s.mem = if usage > inactive { usage - inactive } else { usage }
+    s.mem_limit = try { cur.field("memory_stats")?.u64_or("limit", 0)? } catch { _ => 0 }
+    s.cpu_total = try {
+        cur.field("cpu_stats")?.field("cpu_usage")?.u64_or("total_usage", 0)?
+    } catch { _ => 0 }
+    s.pre_cpu = try {
+        cur.field("precpu_stats")?.field("cpu_usage")?.u64_or("total_usage", 0)?
+    } catch { _ => 0 }
+    s.sys_total = try { cur.field("cpu_stats")?.u64_or("system_cpu_usage", 0)? } catch { _ => 0 }
+    s.pre_sys = try { cur.field("precpu_stats")?.u64_or("system_cpu_usage", 0)? } catch { _ => 0 }
+    let online = try { cur.field("cpu_stats")?.u64_or("online_cpus", 1)? } catch { _ => 1 }
+    s.online = if online == 0 { 1 } else { online }
+    s.net_rx = try {
+        cur.field("networks")?.field("eth0")?.u64_or("rx_bytes", 0)?
+    } catch { _ => 0 }
+    s.net_tx = try {
+        cur.field("networks")?.field("eth0")?.u64_or("tx_bytes", 0)?
+    } catch { _ => 0 }
+    s.ok = true
+    s
+}
+
+fn apply_sample(mut c: Ctr, s: StatSample) {
+    c.mem = s.mem
+    c.mem_limit = s.mem_limit
+    c.net_rx = s.net_rx
+    c.net_tx = s.net_tx
+}
+
+// CPU% x100 from two samples; .None when the window is unusable.
+fn cpu_between(before_cpu: u64, before_sys: u64, s: StatSample) -> Option<u64> {
+    if s.sys_total > before_sys && s.cpu_total >= before_cpu && before_sys > 0 {
+        let cpu_delta = s.cpu_total - before_cpu
+        let sys_delta = s.sys_total - before_sys
+        .Some(cpu_delta * s.online * 10000 / sys_delta)
+    } else {
+        .None
     }
 }
 
-fn fetch_imgs(socket: str) -> Vec<Img> needs { std.sys.Unix, std.sys.Net } {
-    let list: Vec<Img> = []
-    let resp = try { http_req(socket, "GET", "/images/json?all=0")? } catch { _ => return list }
-    if resp.status != 200 {
-        return list
+// Stats without the 1s-per-container stall. The old code fetched
+// /stats?stream=false sequentially: Docker waits ~1s per container to
+// build precpu_stats, so 20 containers took 3.4-4.0s. Now:
+//   full: two pipelined one-shot rounds 200ms apart (all connections
+//         open at once via http_multi); RAM from round 2, CPU% from
+//         the delta between rounds. ~200ms + round-trips total,
+//         independent of container count (batches of 32).
+//   fast: one one-shot round; RAM exact, CPU% only when the daemon
+//         still sends precpu_stats (Podman), else cpu_known=false
+//         and the UI shows — instead of a fake 0.0%.
+// Daemons that reject one-shot fall back to pipelined stream=false
+// (still parallel server-side: ~1s total, not 1s x N).
+fn fetch_stats(socket: str, mut ctrs: Vec<Ctr>, mode: str)
+    needs { std.sys.Host, std.tasks.Tasks }
+{
+    let idxs: Vec<u64> = []
+    let reqs: Vec<Req> = []
+    for i in 0..ctrs.len() {
+        if ctrs[i].state == "running" {
+            idxs.push(i)
+            reqs.push(Req {
+                method: "GET",
+                path: "/containers/${url_escape(ctrs[i].id, false)}/stats?stream=false&one-shot=true",
+            })
+        }
     }
-    let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
-    let n = arr_len(resp.body)
+    if reqs.is_empty() {
+        return
+    }
+    let round_a = http_multi(socket, reqs)
+    let a_ok: u64 = 0
+    for r in round_a {
+        if r.status == 200 {
+            a_ok += 1
+        }
+    }
+    if a_ok == 0 {
+        // one-shot unsupported (very old daemon): pipelined classic stats
+        let classic: Vec<Req> = []
+        for i in idxs {
+            classic.push(Req {
+                method: "GET",
+                path: "/containers/${url_escape(ctrs[i].id, false)}/stats?stream=false",
+            })
+        }
+        let resps = http_multi(socket, classic)
+        for k in 0..idxs.len() {
+            let s = parse_stat(resps[k])
+            if s.ok {
+                apply_sample(mut ctrs[idxs[k]], s)
+                if cpu_between(s.pre_cpu, s.pre_sys, s) is .Some(pct) {
+                    ctrs[idxs[k]].cpu_x100 = pct
+                    ctrs[idxs[k]].cpu_known = true
+                }
+            }
+        }
+        return
+    }
+    if mode == "fast" {
+        for k in 0..idxs.len() {
+            let s = parse_stat(round_a[k])
+            if s.ok {
+                apply_sample(mut ctrs[idxs[k]], s)
+                if cpu_between(s.pre_cpu, s.pre_sys, s) is .Some(pct) {
+                    ctrs[idxs[k]].cpu_x100 = pct
+                    ctrs[idxs[k]].cpu_known = true
+                }
+            }
+        }
+        return
+    }
+    // full: second round after a 200ms CPU window
+    let _ = try { std.tasks.sleep(std.time.millis(200))? } catch { _ => () }
+    let reqs_b: Vec<Req> = []
+    for i in idxs {
+        reqs_b.push(Req {
+            method: "GET",
+            path: "/containers/${url_escape(ctrs[i].id, false)}/stats?stream=false&one-shot=true",
+        })
+    }
+    let round_b = http_multi(socket, reqs_b)
+    for k in 0..idxs.len() {
+        let a = parse_stat(round_a[k])
+        let b = parse_stat(round_b[k])
+        let s = if b.ok { b } else { a }
+        if s.ok {
+            apply_sample(mut ctrs[idxs[k]], s)
+            // prefer the A->B delta; fall back to daemon precpu when present
+            let pct: Option<u64> = if a.ok && b.ok {
+                cpu_between(a.cpu_total, a.sys_total, b)
+            } else {
+                .None
+            }
+            let final_pct: Option<u64> = match pct {
+                .Some(p) => .Some(p),
+                .None => cpu_between(s.pre_cpu, s.pre_sys, s),
+            }
+            if final_pct is .Some(p) {
+                ctrs[idxs[k]].cpu_x100 = p
+                ctrs[idxs[k]].cpu_known = true
+            }
+        }
+    }
+}
+
+fn parse_imgs(body: str) -> Vec<Img> {
+    let list: Vec<Img> = []
+    let cur = std.json.Cursor.new(std.bytes.of_str(body))
+    let n = arr_len(body)
     for i in 0..n {
         let item = try { cur.index(i)? } catch { _ => continue }
         let tags = try {
@@ -556,13 +1066,9 @@ fn fetch_imgs(socket: str) -> Vec<Img> needs { std.sys.Unix, std.sys.Net } {
     list
 }
 
-fn fetch_vols(socket: str) -> Vec<Vol> needs { std.sys.Unix, std.sys.Net } {
+fn parse_vols(body: str) -> Vec<Vol> {
     let list: Vec<Vol> = []
-    let resp = try { http_req(socket, "GET", "/volumes")? } catch { _ => return list }
-    if resp.status != 200 {
-        return list
-    }
-    let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
+    let cur = std.json.Cursor.new(std.bytes.of_str(body))
     let vols = try { cur.field("Volumes")? } catch { _ => return list }
     let n: u64 = 0
     loop {
@@ -590,17 +1096,26 @@ fn fetch_vols(socket: str) -> Vec<Vol> needs { std.sys.Unix, std.sys.Net } {
     list
 }
 
-// /system/df gives authoritative sizes incl. volume UsageData + build cache.
-// We merge: df volumes (with sizes) win over /volumes when present.
-fn fetch_snap(rt: Runtime) -> Snap needs { std.sys.Unix, std.sys.Net } {
-    let ctrs = fetch_ctrs(rt.socket)
-    fetch_stats(rt.socket, mut ctrs)
-    let imgs = fetch_imgs(rt.socket)
-    let vols = fetch_vols(rt.socket)
+// Snapshot. mode: "none" (no stats — doctor/ports/reclaim/actions),
+// "fast" (one one-shot stats round), "full" (two rounds, CPU delta).
+// The four list calls are pipelined concurrently (http_multi).
+fn fetch_snap(rt: Runtime, mode: str) -> Snap needs { std.sys.Host, std.tasks.Tasks } {
+    let base = http_multi(rt.socket, [
+        Req { method: "GET", path: "/containers/json?all=1&size=1" },
+        Req { method: "GET", path: "/images/json?all=0" },
+        Req { method: "GET", path: "/volumes" },
+        Req { method: "GET", path: "/system/df" },
+    ])
+    let ctrs = if base[0].status == 200 { parse_ctrs(base[0].body) } else { [] }
+    if mode != "none" {
+        fetch_stats(rt.socket, mut ctrs, mode)
+    }
+    let imgs = if base[1].status == 200 { parse_imgs(base[1].body) } else { [] }
+    let vols = if base[2].status == 200 { parse_vols(base[2].body) } else { [] }
     let layers: u64 = 0
     let cache: u64 = 0
     let cache_reclaim: u64 = 0
-    let resp = try { http_req(rt.socket, "GET", "/system/df")? } catch { _ => Resp { status: 0, body: "" } }
+    let resp = base[3]
     if resp.status == 200 {
         let cur = std.json.Cursor.new(std.bytes.of_str(resp.body))
         layers = cur_u64(cur, "LayersSize")
@@ -684,3 +1199,105 @@ fn fetch_snap(rt: Runtime) -> Snap needs { std.sys.Unix, std.sys.Net } {
     }
 }
 
+
+// ---------- compose stacks ----------
+//
+// A stack is the set of containers sharing a
+// com.docker.compose.project label. Grouping is derived from the
+// snapshot — Plasma never reads compose files and never shells out
+// to `docker compose`; stack actions are per-container API calls.
+
+struct Stack {
+    project: str
+    total: u64
+    running: u64
+    mem: u64
+    cpu_x100: u64
+    cpu_known: bool
+    disk: u64
+    services: Vec<str>
+    names: Vec<str>
+}
+
+fn stacks_of(snap: Snap) -> Vec<Stack> {
+    let stacks: Vec<Stack> = []
+    for c in snap.ctrs {
+        if c.project.len() == 0 {
+            continue
+        }
+        let idx: u64 = 0
+        let found = false
+        for i in 0..stacks.len() {
+            if stacks[i].project == c.project {
+                idx = i
+                found = true
+            }
+        }
+        if !found {
+            stacks.push(Stack {
+                project: c.project.clone(),
+                total: 0,
+                running: 0,
+                mem: 0,
+                cpu_x100: 0,
+                cpu_known: true,
+                disk: 0,
+                services: [],
+                names: [],
+            })
+            idx = stacks.len() - 1
+        }
+        stacks[idx].total += 1
+        stacks[idx].disk += c.size_rw
+        stacks[idx].names.push(c.name.clone())
+        let svc = if c.service.len() > 0 { c.service.clone() } else { c.name.clone() }
+        if !stacks[idx].services.contains(svc) {
+            stacks[idx].services.push(svc)
+        }
+        if c.state == "running" {
+            stacks[idx].running += 1
+            stacks[idx].mem += c.mem
+            if c.cpu_known {
+                stacks[idx].cpu_x100 += c.cpu_x100
+            } else {
+                // one unknown member makes the stack total unknown —
+                // never present a partial sum as the whole truth
+                stacks[idx].cpu_known = false
+            }
+        }
+    }
+    stacks.sort_by { a, b => a.project.cmp(b.project) }
+    stacks
+}
+
+fn stacks_json(snap: Snap) -> str {
+    let s = "["
+    let first = true
+    for st in stacks_of(snap) {
+        if !first {
+            s.push(",")
+        }
+        first = false
+        let services = ""
+        let sfirst = true
+        for svc in st.services {
+            if !sfirst {
+                services.push(",")
+            }
+            sfirst = false
+            services.push(jq(svc))
+        }
+        let names = ""
+        let nfirst = true
+        for n in st.names {
+            if !nfirst {
+                names.push(",")
+            }
+            nfirst = false
+            names.push(jq(n))
+        }
+        s.push("{\"project\":${jq(st.project)},\"containers\":${st.total},\"running\":${st.running},\"ram_bytes\":${st.mem},\"cpu_percent_x100\":${st.cpu_x100},\"cpu_known\":${st.cpu_known},\"disk_bytes\":${st.disk},\"services\":[$services],\"container_names\":[$names]}")
+    }
+    s.push("]")
+    s
+}

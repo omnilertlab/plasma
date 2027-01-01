@@ -133,3 +133,42 @@ Caveats, plainly:
   fetched sequentially. The TUI therefore auto-refreshes every 5 s
   and navigation never refetches. Parallelising stats is future work;
   the 0.72 ms cold start is process start, not daemon round-trips.
+
+## ps latency: v0.3 → v0.4 (the stats fix)
+
+**Before (v0.3.0, real daemon, CI):** `doctor`/`ps` took
+**~3.4–4.0 s** end-to-end on the GitHub Actions runner with just
+3 containers. Cause: per-container stats were fetched sequentially
+with `stream=false`, and Docker waits ~1 s per container to build
+`precpu_stats`. At 20 containers that design costs tens of seconds;
+the TUI hid it with a 5 s auto-refresh and no-refetch navigation,
+but `ps` paid it in full.
+
+**After (v0.4.0):** stats are pipelined one-shot requests
+(`stats?stream=false&one-shot=true`, all connections opened and sent
+before any response is read, batches of 32). Full mode takes two
+rounds 200 ms apart and derives CPU% from the counter delta;
+`--fast` takes one round (RAM exact, CPU honestly unknown unless
+the daemon reports `precpu_stats`). The four list calls
+(containers/images/volumes/df) are pipelined the same way, and
+commands that don't show stats fetch none. ssh:// endpoints fall
+back to sequential per-request ssh (each request is its own
+`dial-stdio`), so remote `ps` pays ssh round-trips per container —
+`--fast` halves that; this is stated, not hidden.
+
+Fixture measurement (this repo, `tests/test-transport.sh`: fake
+daemon with 24 running containers, classic stats delayed 1 s each
+to mimic a real daemon, one-shot delayed 10 ms):
+
+| Command | v0.4.0 | Notes |
+|---|---|---|
+| `plasma ps --json` (full) | **255 ms** | includes the 200 ms CPU window |
+| `plasma ps --fast --json` | **29 ms** | one round, `cpu_known: false` |
+| `plasma doctor` | **7 ms** | no stats fetched |
+
+Real-daemon measurement: CI job `bench-real` starts 20 real
+containers (16× alpine sleep, 4× nginx) and times `ps` (full and
+`--fast`), `doctor` and `stacks` (median of 7), asserting both
+`ps` medians < 500 ms. The measured medians from the v0.4.0 CI run
+are recorded in the v0.4.0 release notes; if a future run misses
+the target, CI goes red rather than the claim quietly rotting.

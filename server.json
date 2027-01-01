@@ -1,10 +1,10 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "description": "Container cost, disk reclaim preview and OOM diagnostics for Docker/Podman. Confirm-gated writes.",
+  "description": "Container cost, compose stacks, disk reclaim preview and OOM diagnostics for Docker/Podman (local, tcp, ssh). Confirm-gated writes.",
   "name": "io.github.omnilertlab/plasma",
   "packages": [
     {
-      "identifier": "ghcr.io/omnilertlab/plasma:0.3.0",
+      "identifier": "ghcr.io/omnilertlab/plasma:0.4.0",
       "packageArguments": [
         {
           "type": "positional",
@@ -14,7 +14,7 @@
       "registryType": "oci",
       "runtimeArguments": [
         {
-          "description": "Mount your Docker socket (read-only mount; Plasma still needs API write access for confirm-gated actions). On Podman/Colima/OrbStack, mount that runtime's socket instead and set PLASMA_SOCKET if the path differs.",
+          "description": "Mount your Docker socket. WARNING: the :ro mount flag does NOT make the Docker API read-only \u2014 socket access is root-equivalent (see SECURITY.md, including the socket-proxy read-only route). On Podman/Colima/OrbStack, mount that runtime's socket instead and set PLASMA_SOCKET if the path differs.",
           "name": "-v",
           "type": "named",
           "value": "/var/run/docker.sock:/var/run/docker.sock:ro"
@@ -31,6 +31,6 @@
     "url": "https://github.com/omnilertlab/plasma"
   },
   "title": "Plasma",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "websiteUrl": "https://omnilertlab.github.io/plasma/"
 }

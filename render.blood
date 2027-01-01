@@ -50,7 +50,8 @@ fn mem_bar(mem: u64, max_mem: u64) -> str {
 fn ctr_line(c: Ctr, max_mem: u64) -> str {
     let state_mark = if c.state == "running" { "●" } else { "○" }
     let mem = if c.state == "running" { fmt_bytes(c.mem) } else { "—" }
-    let cpu = if c.state == "running" { fmt_pct(c.cpu_x100) } else { "—" }
+    // cpu_known=false (e.g. --fast one-shot stats) shows —, never a fake 0.0%
+    let cpu = if c.state == "running" && c.cpu_known { fmt_pct(c.cpu_x100) } else { "—" }
     let proj = if c.project.len() > 0 { " [${c.project}]" } else { "" }
     "$state_mark ${pad_to(trunc(c.name, 22), 22)} ${pad_to(trunc(c.image, 26), 26)} ${pad_to(c.state, 8)} RAM ${pad_to(mem, 9)} CPU ${pad_to(cpu, 6)} disk ${pad_to(fmt_bytes(c.size_rw), 9)} ${mem_bar(c.mem, max_mem)}$proj"
 }
@@ -94,27 +95,13 @@ fn render_dashboard(snap: Snap) -> str {
             s.push("      ${c.status} — run: plasma why ${c.name}\n")
         }
     }
-    // compose groups
-    let projects: Vec<str> = []
-    for c in snap.ctrs {
-        if c.project.len() > 0 && !projects.contains(c.project) {
-            projects.push(c.project.clone())
-        }
-    }
-    if !projects.is_empty() {
-        s.push("\nCOMPOSE PROJECTS\n")
-        for p in projects {
-            let names: Vec<str> = []
-            let mem: u64 = 0
-            let disk: u64 = 0
-            for c in snap.ctrs {
-                if c.project == p {
-                    names.push("${c.service} (${c.state})")
-                    mem += c.mem
-                    disk += c.size_rw
-                }
-            }
-            s.push("  ${pad_to(p, 22)} ${std.text.join(names, ", ")} · RAM ${fmt_bytes(mem)} · disk ${fmt_bytes(disk)}\n")
+    // compose stacks (grouped totals; detail via `plasma stacks`)
+    let stacks = stacks_of(snap)
+    if !stacks.is_empty() {
+        s.push("\nCOMPOSE STACKS\n")
+        for st in stacks {
+            let cpu = if st.cpu_known { fmt_pct(st.cpu_x100) } else { "—" }
+            s.push("  ${pad_to(trunc(st.project, 22), 22)} ${st.running}/${st.total} running · RAM ${pad_to(fmt_bytes(st.mem), 9)} CPU ${pad_to(cpu, 6)} disk ${pad_to(fmt_bytes(st.disk), 9)} services: ${std.text.join(st.services, ", ")}\n")
         }
     }
     s.push("\nIMAGES (by size)\n")
@@ -153,7 +140,7 @@ fn render_dashboard(snap: Snap) -> str {
 fn snap_json(snap: Snap) -> str {
     let plan = reclaim_plan(snap)
     let s = "{"
-    s.push("\"runtime\":${jq(snap.rt.name)},\"socket\":${jq(snap.rt.socket)},")
+    s.push("\"runtime\":${jq(snap.rt.name)},\"socket\":${jq(snap.rt.socket)},\"endpoint_kind\":${jq(endpoint_kind(snap.rt.socket))},")
     s.push("\"version\":${jq(snap.rt.version)},\"api\":${jq(snap.rt.api)},")
     s.push("\"total_ram_bytes\":${total_mem(snap)},\"total_disk_bytes\":${total_disk(snap)},")
     s.push("\"reclaimable_bytes\":${plan.total},\"reclaimable_volume_bytes\":${plan.volume_total},")
@@ -167,7 +154,7 @@ fn snap_json(snap: Snap) -> str {
         s.push("{\"id\":${jq(c.id)},\"name\":${jq(c.name)},\"image\":${jq(c.image)},")
         s.push("\"state\":${jq(c.state)},\"status\":${jq(c.status)},\"project\":${jq(c.project)},")
         s.push("\"service\":${jq(c.service)},\"ram_bytes\":${c.mem},\"ram_limit_bytes\":${c.mem_limit},")
-        s.push("\"cpu_percent_x100\":${c.cpu_x100},\"disk_bytes\":${c.size_rw},\"ports\":${jq(c.ports)}}")
+        s.push("\"cpu_percent_x100\":${c.cpu_x100},\"cpu_known\":${c.cpu_known},\"disk_bytes\":${c.size_rw},\"net_rx_bytes\":${c.net_rx},\"net_tx_bytes\":${c.net_tx},\"ports\":${jq(c.ports)}}")
     }
     s.push("],\"images\":[")
     first = true
@@ -187,7 +174,7 @@ fn snap_json(snap: Snap) -> str {
         first = false
         s.push("{\"name\":${jq(v.name)},\"driver\":${jq(v.driver)},\"size_bytes\":${v.size},\"size_known\":${v.size_known},\"refs\":${v.refs}}")
     }
-    s.push("],\"build_cache_bytes\":${snap.build_cache},\"build_cache_reclaimable_bytes\":${snap.build_cache_reclaimable}}")
+    s.push("],\"stacks\":${stacks_json(snap)},\"build_cache_bytes\":${snap.build_cache},\"build_cache_reclaimable_bytes\":${snap.build_cache_reclaimable}}")
     s
 }
 
@@ -280,7 +267,7 @@ struct Why {
     logs: str
 }
 
-fn fetch_why(socket: str, key: str) -> Option<Why> needs { std.sys.Unix, std.sys.Net } {
+fn fetch_why(socket: str, key: str) -> Option<Why> needs { std.sys.Host } {
     let resp = try { http_req(socket, "GET", "/containers/${url_escape(key, false)}/json")? } catch { _ => return .None }
     if resp.status != 200 {
         return .None

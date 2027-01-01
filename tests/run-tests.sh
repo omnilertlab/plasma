@@ -23,10 +23,23 @@ OUT="$("$BIN" doctor)"; check "doctor finds runtime" $?
 contains "$OUT" "containers: 7"; check "doctor counts containers" $?
 OUT="$("$BIN" ps)"; contains "$OUT" "shop-db"; check "ps lists containers" $?
 contains "$OUT" "reclaimable 11.38 GB"; check "ps header reclaimable" $?
-contains "$OUT" "COMPOSE PROJECTS"; check "ps compose grouping" $?
+contains "$OUT" "COMPOSE STACKS"; check "ps compose grouping" $?
 contains "$OUT" "old-backups-2025"; check "ps volumes ranked" $?
 "$BIN" ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['reclaimable_bytes']==11378000000, d['reclaimable_bytes']; assert len(d['containers'])==7"
 check "ps --json valid + reclaimable bytes exact" $?
+# --- v0.4: stacks / --fast / cpu_known ---
+OUT="$("$BIN" stacks)"; contains "$OUT" "shop"; check "stacks lists shop project" $?
+contains "$OUT" "3/4 running"; check "stacks running count" $?
+OUT="$("$BIN" stacks shop)"; contains "$OUT" "shop-db"; check "stacks detail lists members" $?
+contains "$OUT" "plasma start|stop|restart shop"; check "stacks detail action hint" $?
+"$BIN" stacks no-such-stack >/dev/null 2>&1; [ $? -eq 1 ]; check "stacks unknown exit 1" $?
+"$BIN" stacks --json | python3 -c "import json,sys; d=json.load(sys.stdin); st=d['stacks'][0]; assert st['project']=='shop' and st['containers']==4 and st['running']==3 and st['cpu_known'], st"
+check "stacks --json grouped + cpu known (full)" $?
+"$BIN" ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['endpoint_kind']=='unix'; assert d['stacks'][0]['project']=='shop'; web=[c for c in d['containers'] if c['name']=='shop-web'][0]; assert web['cpu_known'] and web['cpu_percent_x100']>0, web"
+check "ps --json cpu_known + stacks + endpoint_kind" $?
+"$BIN" ps --fast --json | python3 -c "import json,sys; d=json.load(sys.stdin); web=[c for c in d['containers'] if c['name']=='shop-web'][0]; assert web['ram_bytes']>0 and not web['cpu_known'], web; assert not d['stacks'][0]['cpu_known']"
+check "ps --fast RAM exact, CPU honestly unknown" $?
+OUT="$("$BIN" ps --fast)"; contains "$OUT" "CPU —"; check "ps --fast shows CPU dash not fake 0.0%" $?
 OUT="$("$BIN" reclaim --dry-run)"; contains "$OUT" "nothing has been deleted"; check "reclaim dry-run banner" $?
 contains "$OUT" "NOT included unless you explicitly opt in"; check "volumes excluded by default" $?
 "$BIN" reclaim --dry-run --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['dry_run'] and d['total_bytes']==11378000000 and d['volume_total_bytes']==4620000000 and all(i['kind']!='volume' for i in d['items'])"
@@ -88,11 +101,15 @@ MCP_EVIL="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reclaim_execute","arguments":{"confirm":1}}}' \
   '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect_container","arguments":{"container":"shop-db"}}}' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"logs","arguments":{"container":"shop-web","grep":"ready"}}}' \
+  '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_stacks","arguments":{}}}' \
+  '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"stack_action","arguments":{"stack":"shop","action":"restart"}}}' \
   | "$BIN" mcp)"
 contains "$MCP_EVIL" "Refusing to stop"; check "mcp confirm as string refused" $?
 contains "$MCP_EVIL" "Refusing to reclaim"; check "mcp confirm as number refused" $?
 contains "$MCP_EVIL" "unhealthy"; check "mcp inspect_container" $?
 contains "$MCP_EVIL" "shop-web: ready"; check "mcp logs grep" $?
+contains "$MCP_EVIL" '\"project\":\"shop\"'; check "mcp list_stacks" $?
+contains "$MCP_EVIL" "Refusing to restart stack shop"; check "mcp stack_action confirm-gated" $?
 # nothing the daemon saw may contain a smuggled path segment or query
 if grep -qE '\.\./|%2e%2e|force=true' "$REQ_LOG"; then check "daemon never saw injection" 1; else check "daemon never saw injection" 0; fi
 

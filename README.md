@@ -5,12 +5,16 @@
 **A ~1MB container TUI + safe MCP server: disk reclaim,
 OOM crash diagnostics and port maps.**
 
-A **~1MB** native dashboard (0.98 MB Linux x86_64, 0.89 MB Linux arm64, 0.90 MB macOS arm64, 1.05 MB Intel Mac — v0.3.0 release assets) for every container on your machine —
-Docker and Podman verified against real daemons in CI — including
-interactive `exec`; Colima and OrbStack sockets and Docker contexts
-auto-detected but **experimental on real Macs (see Honesty box)**. See what each container costs you in
-RAM and disk, reclaim gigabytes with an exact preview first, and let your
-AI agent inspect it all over MCP.
+A **~1MB** native dashboard for every container on your machine —
+Docker and Podman verified against real daemons in CI, local socket,
+plain `tcp://` or encrypted `ssh://` — including interactive `exec`
+and compose-stack grouping; Colima and OrbStack sockets and Docker
+contexts auto-detected but **experimental on real Macs (see Honesty
+box)**. See what each container (or stack) costs you in RAM and
+disk, reclaim gigabytes with an exact preview first, and let your
+AI agent inspect it all over MCP. `plasma ps` against 20 real
+containers lands in well under half a second (pipelined one-shot
+stats — measured numbers in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 No Electron. No account. No telemetry. Written in [Blood](https://github.com/anomalyco/blood).
 
@@ -35,7 +39,7 @@ payloads truncated and marked). Reproduce: `scripts/record-tui.py`,
 `scripts/record-mcp.py` (need a real daemon).</sub>
 
 > [!WARNING]
-> **Plasma is new (v0.3) and Blood is early pre-alpha.** Plasma talks to
+> **Plasma is new (v0.4) and Blood is early pre-alpha.** Plasma talks to
 > your existing Docker/Podman socket; it never deletes anything without
 > showing you exactly what will go first, and volumes are excluded unless
 > you explicitly opt in. Expect bugs — please file them.
@@ -50,8 +54,11 @@ plasma doctor   # finds your Docker / Podman / Colima / OrbStack socket
 plasma          # keyboard-first dashboard
 ```
 
-No install at all — trial it as a container (read-only socket mount;
-see [SECURITY.md](SECURITY.md) for what socket access means):
+No install at all — trial it as a container. Note the `:ro` on the
+socket mount does **not** make the Docker API read-only (socket
+access is root-equivalent; [SECURITY.md](SECURITY.md) explains, and
+gives a socket-proxy compose example for a genuinely read-only
+setup):
 
 ```sh
 docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
@@ -99,13 +106,33 @@ blood build --release --opt=z --lto=full -o plasma
 - **Auto-detects your runtime** — Docker, Docker Desktop, OrbStack,
   Colima and Podman (rootful + rootless) sockets, your active Docker
   context (`~/.docker/config.json` + `contexts/meta`), `DOCKER_CONTEXT`,
-  `DOCKER_HOST=unix://…` and `PLASMA_SOCKET`. `plasma doctor` shows
-  what it found, everything it tried, and honest notes for inputs it
-  cannot honour (`tcp://`/`ssh://` hosts). Zero config.
+  `DOCKER_HOST=unix://…|tcp://…|ssh://…` and `PLASMA_SOCKET`.
+  Remote hosts work too: `DOCKER_HOST=ssh://user@vps plasma ps`
+  (system ssh + `docker system dial-stdio`, encrypted, auth/host-key
+  inherited from your ssh config) or plain `tcp://host:2375`
+  (no TLS — trusted LAN only, `doctor` warns, and Plasma refuses it
+  if you have TLS env set rather than downgrading silently).
+  `plasma doctor` shows what it found, everything it tried, and
+  honest notes for inputs it cannot honour. Zero config.
+- **Fast stats** — per-container stats are pipelined one-shot
+  requests (all connections open at once, two rounds 200 ms apart
+  for a real CPU% delta), not the sequential ~1 s-per-container
+  `stream=false` sampling that made v0.3 `ps` take 3.4–4.0 s.
+  `--fast` takes one round: RAM exact, CPU shown as `—` (JSON
+  `cpu_known: false`) instead of a fake 0.0% when the daemon
+  doesn't report it. `doctor`/`ports`/`reclaim`/actions fetch no
+  stats at all.
 - **One-screen cost view** — containers ranked by live RAM with CPU%,
-  disk and a RAM bar; images and volumes ranked by size; compose
-  projects grouped; header shows total RAM, total disk and
-  **reclaimable GB**.
+  disk and a RAM bar; images and volumes ranked by size; header
+  shows total RAM, total disk and **reclaimable GB**.
+- **Compose stacks** — `plasma stacks` groups containers by compose
+  project with per-stack running count, RAM, CPU and disk;
+  `plasma stacks <project>` shows members; `start|stop|restart
+  <project>` and `logs <project>` act on the whole stack. Same in
+  the TUI (`c` for the stack view, `s/x/t` act on the selected
+  stack) and MCP (`list_stacks`, confirm-gated `stack_action`).
+  Grouping comes from daemon labels — Plasma never reads compose
+  files or shells out to `docker compose`.
 - **Reclaim wizard with dry-run** — `plasma reclaim --dry-run` lists the
   exact items and bytes (stopped containers, unused/dangling images,
   build cache). Volumes are listed separately, **off by default**, and
@@ -115,11 +142,12 @@ blood build --release --opt=z --lto=full -o plasma
   OOMKilled, restart count and last log lines in plain English
   (137 = SIGKILL/OOM, 127 = command not found, …).
 - **Container ops** — start/stop/restart/remove, live logs (`-f`),
-  compose-project grouping for restart/logs.
+  per container or per compose stack.
 - **Exec shell** — press `e` in the TUI or `plasma exec <container>`:
   bash if the image has it, else sh; raw terminal with clean restore,
   resize following, exit-code passthrough. `plasma exec <c> <cmd…>`
   runs one command; stdin pipes through (`… | plasma exec web cat`).
+  Works over Unix socket, `tcp://` and `ssh://` endpoints.
 - **Inspect** — `plasma inspect <container>` (or `i`): env, mounts,
   health status + last check, limits, ports, restart policy.
 - **Log search** — `plasma logs --grep error web`, `/` in the TUI
@@ -133,13 +161,16 @@ blood build --release --opt=z --lto=full -o plasma
 - **`--json` everywhere** + documented exit codes (0 ok · 1 error ·
   2 usage · 3 no runtime) for scripts and CI.
 - **Keyboard-first TUI** — `j/k` select, `e` exec shell, `i` inspect,
-  `l` logs (`/` searches), `R` reclaim preview, `p` ports, `w` why,
-  `s/x/t` start/stop/restart, `r` refresh (auto-refreshes every 5 s
-  on the dashboard), `q` quit.
+  `l` logs (`/` searches), `c` compose stacks, `R` reclaim preview,
+  `p` ports, `w` why, `s/x/t` start/stop/restart (container or
+  stack), `r` refresh (auto-refreshes every 5 s on the dashboard),
+  `q` quit.
 
 ```sh
 plasma doctor                  # what runtime am I talking to?
-plasma ps                      # the cost view (--json for scripts)
+plasma ps                      # the cost view (--json, --fast)
+plasma stacks                  # compose stacks grouped (plasma stacks shop)
+DOCKER_HOST=ssh://user@vps plasma ps   # remote host over ssh
 plasma reclaim --dry-run       # exact preview, deletes nothing
 plasma reclaim                 # asks first; volumes excluded
 plasma reclaim --volumes       # + unused volumes, typed confirm
@@ -187,13 +218,18 @@ No local install? Run the MCP server from the container image
 }
 ```
 
-Tools: `list_containers`, `disk_report`, `reclaim_preview`, `port_map`,
-`why_did_it_die`, `inspect_container`, `logs` (read-only, optional
-`grep`) and `stop_container`, `start_container`, `restart_container`,
+Tools: `list_containers`, `list_stacks`, `disk_report`,
+`reclaim_preview`, `port_map`, `why_did_it_die`, `inspect_container`,
+`logs` (read-only, optional `grep`) and `stop_container`,
+`start_container`, `restart_container`, `stack_action`,
 `reclaim_execute` (confirm-gated: the agent must show you the preview
 and get your approval, then call again with `confirm: true` — only a
 real JSON boolean counts; `"true"` and `1` are refused). **Volumes
 are never deleted and exec is never exposed via MCP.**
+
+Wondering why not just give your agent Bash + the docker CLI?
+[docs/MCP-VS-BASH.md](docs/MCP-VS-BASH.md) is the honest comparison —
+including when Plasma MCP is not worth it.
 
 Then ask your agent: *"Why is my disk full, and what can I safely
 reclaim?"* — it will answer with exact gigabytes.
@@ -205,7 +241,7 @@ reclaim?"* — it will answer with exact gigabytes.
 | App size | **0.91 MB**¹ | ~2.1 GB² | 12.85 MB³ | server image + DB |
 | Idle RAM (dashboard) | **~3.1–3.4 MB**¹ | 2.9 GB² (engine + 1 nginx) | ~18.2 MB³ (TUI, 3 s) | server + browser tab |
 | Cold start | **~1.2 ms**¹ | 2.4 s to API-ready² | 41–46 ms³ (`--version`) | boot + login |
-| Works with Docker / Podman / Colima / OrbStack | ✅ Docker + Podman verified in CI (real daemons, real containers, exec included); Colima/OrbStack + Docker contexts auto-detected, experimental on real Macs | Docker only | one socket; Podman unofficial | ✅ (server-side) |
+| Works with Docker / Podman / Colima / OrbStack | ✅ Docker + Podman verified in CI (real daemons, real containers, exec included); Colima/OrbStack + Docker contexts auto-detected, experimental on real Macs; remote via `ssh://`/`tcp://` | Docker only | one socket; Podman unofficial | ✅ (server-side) |
 | Exec shell into container | ✅ `e` / `plasma exec`, bash→sh probe | ✅ | ✅ | ✅ |
 | Inspect env/mounts/health | ✅ | ✅ | ◐ | ✅ |
 | "What ate my disk?" ranked by GB | ✅ | buried | ❌ | ◐ |
@@ -215,7 +251,8 @@ reclaim?"* — it will answer with exact gigabytes.
 | `--json` / CI | ✅ | ◐ | ❌ | REST API |
 | Account / telemetry | none / none | account for AI features | none | admin login; BE licence key |
 | Price | Free, MIT | free <250 staff, then paid | Free, MIT | CE free; BE paid |
-| Kubernetes / extensions / Windows | ❌ not yet | ✅ | ❌ | ✅ K8s |
+| Compose stack view | ✅ grouped RAM/CPU/disk, stack actions (CLI/TUI/MCP) | ✅ | ✅ | ✅ |
+| Kubernetes / extensions / Windows | ❌ not yet (Windows blocked upstream — see Honesty box) | ✅ | ❌ | ✅ K8s |
 | Runs your containers (is a runtime) | ❌ — uses yours | ✅ | ❌ | ❌ |
 
 <sub>¹ Measured 1 Jan 2027 on Linux x86_64 (AMD EPYC VM), generic-CPU
@@ -223,7 +260,7 @@ release build; method + reproduce scripts: [docs/BENCHMARKS.md](docs/BENCHMARKS.
 ³ lazydocker v0.25.2 official release binary, measured by us 1 Jan 2027 on
 the same machine, both TUIs against the same fixture socket;
 method + caveats in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). lazydocker
-does more (compose views, layers, bulk prune) — Plasma's edge is cost,
+does more (image layers, bulk prune, mouse UI) — Plasma's edge is
 reclaim preview, why-did-it-die, `--json` and MCP.
 ² Dec 2026, M4 Mac 24 GB, Docker Desktop 4.97:
 [computingforgeeks.com/docker-desktop-vs-orbstack-vs-colima](https://computingforgeeks.com/docker-desktop-vs-orbstack-vs-colima/) —
@@ -251,10 +288,23 @@ on top.</sub>
 - **Blood is early pre-alpha** (pinned 0.0.29). The binary is small and
   fast; the language underneath may change. Plasma's core is a thin
   Docker-API client, so it can move if it must.
-- **Local socket only.** No TLS, no remote hosts — partly because
-  Blood's crypto is unaudited, mostly because local-first is the
-  point. `tcp://`/`ssh://` `DOCKER_HOST` values are reported by
-  `plasma doctor`, never silently used.
+- **Remote hosts: ssh yes, TLS no.** `ssh://` endpoints ride your
+  system ssh (encrypted, your config/agent for auth and host keys,
+  BatchMode — must work unattended; verified in CI against a real
+  sshd + `docker system dial-stdio`). `tcp://` is plain HTTP with
+  **no TLS client certs** — trusted LAN only, warned about in
+  `doctor`, and refused when TLS env vars are set. There is no
+  Plasma-implemented TLS, partly because Blood's crypto is
+  unaudited.
+- **No Windows build.** Blood 0.0.29 rejects the POSIX
+  `fcntl`/`poll` surface Plasma's exec pump uses when targeting
+  `x86_64-pc-windows-msvc`; CI records the exact error on every
+  push (job `windows-attempt`). WSL2 with a Linux binary + socket
+  forwarding is untested. We will not claim Windows until a binary
+  exists and passes the suite.
+- **The `:ro` socket mount is not read-only.** See SECURITY.md —
+  including the socket-proxy compose example for a genuinely
+  read-only dashboard.
 - **No account, no telemetry, no phone-home.** Audit the source: eight
   small Blood modules (`main`, `util`, `client`, `reclaim`, `render`,
   `cli`, `mcp`, `tui`, `exec`). What Plasma does with your socket is
@@ -262,7 +312,8 @@ on top.</sub>
 
 ## Roadmap
 
-- Windows build · remote hosts (SSH/TLS) · image layer inspector (lite)
+- Windows build (blocked on Blood's POSIX-only exec surface) ·
+  TLS client certs for `tcp://` · image layer inspector (lite)
 - Port conflict finder vs host listeners
 - Volume backup/restore · scheduled reclaim (only once trust is earned)
 - GUI (only if the TUI proves demand)
@@ -273,11 +324,12 @@ Desktop and Portainer own those, and do them well.
 ## Development
 
 ```sh
-blood check && blood test          # 12 unit tests
+blood check && blood test          # 15 unit tests
 blood build --release --opt=z --lto=full -o plasma
-bash tests/run-tests.sh ./plasma        # 59 integration tests vs fake Docker
+bash tests/run-tests.sh ./plasma        # 70 integration tests vs fake Docker
 bash tests/test-discovery.sh ./plasma   # fake-HOME context/socket discovery
 bash tests/test-adversarial.sh ./plasma # malformed-daemon fixtures
+bash tests/test-transport.sh ./plasma   # tcp/ssh endpoints + stats latency
 python3 scripts/bench.py ./plasma       # size / startup / idle RSS
 python3 scripts/record-tui.py ./plasma assets/tui-demo.cast  # PTY TUI recording
 python3 scripts/record-mcp.py ./plasma assets/mcp-demo.cast  # MCP confirm-gate recording
@@ -287,9 +339,11 @@ The integration suite runs against `tests/fake-docker.py`, a fake Docker
 Engine API with realistic data and real mutations — reclaim must free
 exactly the previewed bytes, or the suite fails. CI additionally runs
 everything against **real Docker and real Podman** daemons (exec,
-inspect, logs included), builds the container image, benchmarks
-against lazydocker with 20 real containers, and records the TUI/MCP
-demos in a PTY.
+inspect, logs, compose stacks, `tcp://` and real-sshd `ssh://`
+included), builds the container image, benchmarks against
+lazydocker with 20 real containers (including `ps` latency, target
+<500 ms), records the TUI/MCP demos in a PTY, and records the
+Windows build rejection.
 
 ## Licence
 
