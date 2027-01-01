@@ -162,8 +162,8 @@ to mimic a real daemon, one-shot delayed 10 ms):
 
 | Command | v0.4.0 | Notes |
 |---|---|---|
-| `plasma ps --json` (full) | **255 ms** | includes the 200 ms CPU window |
-| `plasma ps --fast --json` | **29 ms** | one round, `cpu_known: false` |
+| `plasma ps --json` (full) | **216 ms** | CPU window overlaps the list wave |
+| `plasma ps --fast --json` | **33 ms** | one round, `cpu_known: false` |
 | `plasma doctor` | **7 ms** | no stats fetched |
 
 Real-daemon measurement: CI job `bench-real` starts 20 real

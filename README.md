@@ -115,8 +115,8 @@ blood build --release --opt=z --lto=full -o plasma
   `plasma doctor` shows what it found, everything it tried, and
   honest notes for inputs it cannot honour. Zero config.
 - **Fast stats** — per-container stats are pipelined one-shot
-  requests (all connections open at once, two rounds 200 ms apart
-  for a real CPU% delta), not the sequential ~1 s-per-container
+  requests (all connections open at once, two rounds for a real
+  CPU% delta, window overlapping the list calls), not the sequential ~1 s-per-container
   `stream=false` sampling that made v0.3 `ps` take 3.4–4.0 s.
   `--fast` takes one round: RAM exact, CPU shown as `—` (JSON
   `cpu_known: false`) instead of a fake 0.0% when the daemon
