@@ -18,16 +18,21 @@ No Electron. No account. No telemetry. Written in [Blood](https://github.com/ano
 
 </div>
 
-![Plasma demo](assets/demo.gif)
+![Plasma TUI demo](assets/tui-demo.gif)
 
-<sub>Demo recorded 1 Jan 2027 against a **real Docker daemon** (28.0.4,
-GitHub Actions ubuntu-24.04) with real containers: nginx + redis running,
-one stopped, one memory-limit-killed (exit 137). The 2.56 GB reclaimable
-is mostly the CI runner's preinstalled unused images — real, and exactly
-the kind of thing reclaim preview exists for. Frames are rendered from
-Plasma's captured CLI output; full [transcript](assets/demo-transcript.txt)
-and [asciinema cast](assets/demo.cast) are in the repo. Reproduce:
-`scripts/record-real-demo.py` (needs a real daemon).</sub>
+<sub>Interactive TUI recorded 1 Jan 2027 in a PTY against a **real Docker
+daemon** (29.4.2, GitHub Actions ubuntu-24.04): navigate, why-did-it-die on
+a memory-limit-killed container, reclaim preview (nothing deleted),
+inspect, log search, exec shell inside nginx, back, quit. The multi-GB
+reclaimable figure is mostly the CI runner's preinstalled unused images —
+real, and exactly what reclaim preview exists for. Play the
+[asciinema cast](assets/tui-demo.cast) interactively on the
+[site](https://omnilertlab.github.io/plasma/), or locally with
+`asciinema play assets/tui-demo.cast`. The MCP confirm gate has its own
+recording: [assets/mcp-demo.cast](assets/mcp-demo.cast) (real daemon;
+preview, unconfirmed execute refused, stop refused then approved; long
+payloads truncated and marked). Reproduce: `scripts/record-tui.py`,
+`scripts/record-mcp.py` (need a real daemon).</sub>
 
 > [!WARNING]
 > **Plasma is new (v0.3) and Blood is early pre-alpha.** Plasma talks to
