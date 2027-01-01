@@ -13,7 +13,7 @@ sockets auto-detected (experimental on real Macs — see Honesty box).
 **Read-only by default · byte-exact dry-run preview before any
 delete · volumes excluded unless you type `DELETE VOLUMES`**
 
-`ps in ~0.3 s end-to-end at 20 real containers (CI-measured, p95 asserted) · ~1 MB single binary · no Electron · no account · no telemetry`
+`ps in ~0.3 s end-to-end at 20 real containers, ~0.67 s at 120 (CI-measured median, p95 asserted) · ~1 MB single binary · no Electron · no account · no telemetry`
 **Written in [Blood](https://github.com/anomalyco/blood).**
 
 [Install](#install) · [Demo](#demo) · [MCP](#mcp-for-ai-agents) · [Benchmarks](docs/BENCHMARKS.md) · [Site](https://omnilertlab.github.io/plasma/)
@@ -236,7 +236,7 @@ reclaim?"* — it will answer with exact gigabytes.
 |---|---|---|---|---|
 | App size | **0.98–1.16 MB**¹ by platform (Linux x86_64 1.08, arm64 0.98; macOS arm64 1.01, Intel 1.16) | ~2.1 GB² | 12.85 MB³ | server image + DB |
 | Idle RAM (dashboard) | **~4.0 MB**¹ (real daemon, 20 containers) | 2.9 GB² (engine + 1 nginx) | ~18.2 MB³ (TUI, 3 s) | server + browser tab |
-| End-to-end `ps` (20 real containers) | **~304 ms median**¹ (CI, real daemon; mostly the daemon's own `/system/df`) | — (GUI) | — (TUI only) | — (web UI) |
+| End-to-end `ps` | **302 ms median / 308 ms p95 at 20 real containers; 669/742 ms at 120**¹ (CI, real daemon; mostly the daemon's own `/system/df`) | — (GUI) | — (TUI only) | — (web UI) |
 | Cold start | ~0.6–1.2 ms¹ (process start only — the row above is what you wait for) | 2.4 s to API-ready² | 41–46 ms³ (`--version`) | boot + login |
 | Works with Docker / Podman / Colima / OrbStack | ✅ Docker + Podman verified in CI (real daemons, real containers, exec included); Colima/OrbStack + Docker contexts auto-detected, experimental on real Macs; remote via `ssh://`, TLS `tcp://` (client certs), plain `tcp://`; Windows via WSL2 (CI-tested) | Docker only | one socket; Podman unofficial | ✅ (server-side) |
 | Exec shell into container | ✅ `e` / `plasma exec`, bash→sh probe | ✅ | ✅ | ✅ |

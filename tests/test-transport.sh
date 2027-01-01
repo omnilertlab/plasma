@@ -231,9 +231,9 @@ assert web['cpu_known'], web"
   OUT="$(printf 'echo in-tls-shell\nexit 5\n' | DOCKER_HOST="tcp://127.0.0.1:$TLS_PORT" DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH="$TLS_DIR" "$BIN" exec shop-web)"; CODE=$?
   contains "$OUT" "in-tls-shell"; check "tls exec shell" $?
   [ "$CODE" -eq 5 ]; check "tls exec shell exit code" $?
-  OUT="$(DOCKER_HOST="tcp://127.0.0.1:$TLS_PORT" DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH="$TLS_DIR/bad" "$BIN" doctor 2>&1)"; CODE=$?
+  OUT="$(DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH="$TLS_DIR/bad" "$BIN" --socket "tcp://127.0.0.1:$TLS_PORT" doctor 2>&1)"; CODE=$?
   [ "$CODE" -eq 3 ]; check "tls wrong CA refused (exit 3)" $?
-  OUT="$(DOCKER_HOST="tcp://127.0.0.1:$TLS_PORT" "$BIN" doctor 2>&1)"; CODE=$?
+  OUT="$("$BIN" --socket "tcp://127.0.0.1:$TLS_PORT" doctor 2>&1)"; CODE=$?
   [ "$CODE" -eq 3 ]; check "plain tcp to TLS daemon fails cleanly (exit 3)" $?
   kill $TLS_PID 2>/dev/null
   rm -rf "$TLS_DIR" "$SOCK3"

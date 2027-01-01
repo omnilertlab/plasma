@@ -210,15 +210,21 @@ in this measurement.
   against a real daemon (~304 ms median at 20 containers, v0.4 CI;
   p95 now asserted in CI too, 15 runs). Scale job `bench-scale`
   measures median + p95 at **120 real containers** on every push
-  and asserts ps p95 < 5 s; the job summary/artifact carries the
-  current numbers.
+  and asserts ps p95 < 2 s. First CI run (1 Jan 2027, Docker
+  29.4.2, ubuntu-24.04 runner, 15 runs): `ps` full **median
+  669 ms, p95 742 ms** (CPU known 120/120), `ps --fast` median
+  582 / p95 588 ms, `doctor` 535/557 ms, `stacks` 677/701 ms.
+  Same run at 20 containers: `ps` full **median 302 ms, p95
+  308 ms**. Most of the floor is the daemon's own `/system/df`
+  (doctor at 120 containers, no stats: 535 ms).
 - **ssh/TLS parallelism** (fixture, `tests/test-transport.sh`):
   24 running containers, 100 ms simulated RTT per ssh connection.
   Sequential per-request ssh (v0.4 design) would pay ~52 connections
   ≈ 5.2 s of RTT alone; v0.5 parallel batches (16) measured
-  **2,096 ms** end-to-end on the local VM — the remainder is mostly
-  spawning 52 Python shim processes on 1.5 CPUs, which real `ssh`
-  (a small C binary) does not cost. The test asserts < 3 s.
+  **1,039 ms** end-to-end in CI (2,096 ms on the local 1.5-CPU VM;
+  the remainder is mostly spawning 52 Python shim processes, which
+  real `ssh`, a small C binary, does not cost). The test asserts
+  < 3 s.
 - **TLS fixture**: `ps --json` over mTLS (openssl s_client children,
   7-container fixture) measured 198 ms locally; wrong-CA and
   plain-to-TLS-daemon both fail closed (exit 3) in the same suite.
