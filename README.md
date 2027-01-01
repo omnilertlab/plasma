@@ -1,55 +1,37 @@
 <div align="center">
 
-<img src="assets/readme-hero.png" alt="Plasma — a ~1MB container TUI and safe MCP server" width="720">
+<img src="assets/readme-hero.png" alt="Plasma — stop running docker system prune blind" width="720">
 
-**A ~1MB container TUI + safe MCP server: disk reclaim,
-OOM crash diagnostics and port maps.**
+**Stop running `docker system prune` blind.**
 
-A **~1MB** native dashboard for every container on your machine —
-Docker and Podman verified against real daemons in CI, local socket,
-plain `tcp://` or encrypted `ssh://` — including interactive `exec`
-and compose-stack grouping; Colima and OrbStack sockets and Docker
-contexts auto-detected but **experimental on real Macs (see Honesty
-box)**. See what each container (or stack) costs you in RAM and
-disk, reclaim gigabytes with an exact preview first, and let your
-AI agent inspect it all over MCP. `plasma ps` against 20 real
-containers lands in well under half a second (pipelined one-shot
-stats — measured numbers in [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+See what your containers cost, reclaim gigabytes safely, and
+diagnose crashes in plain English — a ~1 MB terminal dashboard,
+`--json` CLI and confirm-gated MCP server for Docker and Podman
+(verified against real daemons in CI), with Colima / OrbStack
+sockets auto-detected (experimental on real Macs — see Honesty box).
 
-No Electron. No account. No telemetry. Written in [Blood](https://github.com/anomalyco/blood).
+**Read-only by default · byte-exact dry-run preview before any
+delete · volumes excluded unless you type `DELETE VOLUMES`**
+
+`~1 MB single binary · 1.2 ms cold start · no Electron · no account · no telemetry`
+**Written in [Blood](https://github.com/anomalyco/blood).**
 
 [Install](#install) · [Demo](#demo) · [MCP](#mcp-for-ai-agents) · [Benchmarks](docs/BENCHMARKS.md) · [Site](https://omnilertlab.github.io/plasma/)
 
 </div>
 
-![Plasma TUI demo — chaptered recording of the real binary](assets/preview.gif)
+![Plasma TUI — real binary, real Docker daemon](assets/preview.gif)
 
-<sub>Interactive TUI recorded 1 Jan 2027 in a PTY against a **real Docker
-daemon** (29.4.2, GitHub Actions ubuntu-24.04): navigate, why-did-it-die on
-a memory-limit-killed container, reclaim preview (nothing deleted),
-inspect, log search, exec shell inside nginx, back, quit. The multi-GB
-reclaimable figure is mostly the CI runner's preinstalled unused images —
-real, and exactly what reclaim preview exists for. Play the
-[asciinema cast](assets/tui-demo.cast) interactively on the
-[site](https://omnilertlab.github.io/plasma/), or locally with
-`asciinema play assets/tui-demo.cast`. The MCP confirm gate has its own
-recording: [assets/mcp-demo.cast](assets/mcp-demo.cast) (real daemon;
-preview, unconfirmed execute refused, stop refused then approved; long
-payloads truncated and marked). Reproduce: `scripts/record-tui.py`,
-`scripts/record-mcp.py` (need a real daemon).</sub>
-
-> [!WARNING]
-> **Plasma is new (v0.4) and Blood is early pre-alpha.** Plasma talks to
-> your existing Docker/Podman socket; it never deletes anything without
-> showing you exactly what will go first, and volumes are excluded unless
-> you explicitly opt in. Expect bugs — please file them.
+<sub>Real binary against a real Docker daemon, 1 Jan 2027. Full
+[14-second preview video](https://omnilertlab.github.io/plasma/) and
+asciinema casts on the site; reproduce with `scripts/record-tui.py`.</sub>
 
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh
-# or: brew install omnilertlab/tap/plasma
+brew install omnilertlab/tap/plasma
 # or: nix run github:omnilertlab/plasma -- doctor
+# or: curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh
 plasma doctor   # finds your Docker / Podman / Colima / OrbStack socket
 plasma          # keyboard-first dashboard
 ```
@@ -305,7 +287,7 @@ on top.</sub>
 - **The `:ro` socket mount is not read-only.** See SECURITY.md —
   including the socket-proxy compose example for a genuinely
   read-only dashboard.
-- **No account, no telemetry, no phone-home.** Audit the source: eight
+- **No account, no telemetry, no phone-home.** Audit the source: nine
   small Blood modules (`main`, `util`, `client`, `reclaim`, `render`,
   `cli`, `mcp`, `tui`, `exec`). What Plasma does with your socket is
   spelled out in [SECURITY.md](SECURITY.md).
