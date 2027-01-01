@@ -22,7 +22,7 @@ No Electron. No account. No telemetry. Written in [Blood](https://github.com/ano
 
 </div>
 
-![Plasma TUI demo](assets/tui-demo.gif)
+![Plasma TUI demo — chaptered recording of the real binary](assets/preview.gif)
 
 <sub>Interactive TUI recorded 1 Jan 2027 in a PTY against a **real Docker
 daemon** (29.4.2, GitHub Actions ubuntu-24.04): navigate, why-did-it-die on
