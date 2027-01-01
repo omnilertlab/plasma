@@ -167,9 +167,32 @@ to mimic a real daemon, one-shot delayed 10 ms):
 | `plasma ps --fast --json` | **43 ms** | one round, `cpu_known: false` |
 | `plasma doctor` | **7 ms** | no stats fetched |
 
-Real-daemon measurement: CI job `bench-real` starts 20 real
-containers (16× alpine sleep, 4× nginx) and times `ps` (full and
-`--fast`), `doctor` and `stacks` (median of 7), asserting both
-`ps` medians < 500 ms. The measured medians from the v0.4.0 CI run
-are recorded in the v0.4.0 release notes; if a future run misses
-the target, CI goes red rather than the claim quietly rotting.
+Real-daemon measurement (CI job `bench-real`, 1 Jan 2027, Docker
+29.4.2, 20 real running containers, median of 7):
+
+| Command | v0.4.0 median | Runs |
+|---|---|---|
+| `plasma ps --json` (full) | **304 ms** | 299–308 ms |
+| `plasma ps --fast --json` | **247 ms** | 241–251 ms |
+| `plasma doctor` | **238 ms** | 234–246 ms |
+| `plasma stacks --json` | **334 ms** | — |
+
+CPU was known for 20/20 running containers in full mode. Most of
+the remaining time is the daemon's own `/system/df` on a runner
+full of preinstalled images (`doctor`, which fetches no stats, is
+238 ms) — Plasma's stats rounds add ~60 ms over that floor in full
+mode. Earlier iterations of this fix measured 481 ms and 504 ms
+median on slower-df runs; the shipped design (lists pipelined from
+t=0, 50 ms CPU window) is the 304 ms above. CI asserts both `ps`
+medians < 500 ms with `pipefail` set, so a regression — or a much
+slower daemon — turns CI red rather than the claim quietly
+rotting. Your daemon's df cost will differ; `plasma doctor` timing
+is a quick proxy for it.
+
+Same run, TUI vs lazydocker (60 s, 20 containers): Plasma binary
+1,084,296 B, cold start 0.61 ms median, TUI RSS median/max
+3,972 KiB, CPU 0.03 s; lazydocker 12,853,432 B, 29.67 ms,
+24,796/26,268 KiB, 0.94 s. Plasma grew from v0.3 (980,328 B,
+2,784 KiB) with the tcp/ssh transports and stacks — stated, not
+hidden; it is still ~12× smaller and ~6× lighter than lazydocker
+in this measurement.

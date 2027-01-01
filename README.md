@@ -238,9 +238,9 @@ reclaim?"* — it will answer with exact gigabytes.
 
 |  | **Plasma** | Docker Desktop | lazydocker | Portainer |
 |---|---|---|---|---|
-| App size | **0.91 MB**¹ | ~2.1 GB² | 12.85 MB³ | server image + DB |
-| Idle RAM (dashboard) | **~3.1–3.4 MB**¹ | 2.9 GB² (engine + 1 nginx) | ~18.2 MB³ (TUI, 3 s) | server + browser tab |
-| Cold start | **~1.2 ms**¹ | 2.4 s to API-ready² | 41–46 ms³ (`--version`) | boot + login |
+| App size | **1.08 MB**¹ (Linux x86_64; 0.98–0.99 MB arm64) | ~2.1 GB² | 12.85 MB³ | server image + DB |
+| Idle RAM (dashboard) | **~4.0 MB**¹ (real daemon, 20 containers) | 2.9 GB² (engine + 1 nginx) | ~18.2 MB³ (TUI, 3 s) | server + browser tab |
+| Cold start | **~0.6–1.2 ms**¹ | 2.4 s to API-ready² | 41–46 ms³ (`--version`) | boot + login |
 | Works with Docker / Podman / Colima / OrbStack | ✅ Docker + Podman verified in CI (real daemons, real containers, exec included); Colima/OrbStack + Docker contexts auto-detected, experimental on real Macs; remote via `ssh://`/`tcp://` | Docker only | one socket; Podman unofficial | ✅ (server-side) |
 | Exec shell into container | ✅ `e` / `plasma exec`, bash→sh probe | ✅ | ✅ | ✅ |
 | Inspect env/mounts/health | ✅ | ✅ | ◐ | ✅ |

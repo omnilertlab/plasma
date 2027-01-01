@@ -4,7 +4,7 @@
 <title>PLASMA(1) — ~1MB container TUI + safe MCP server</title>
 <meta name="description" content="A container dashboard in a single ~1MB binary: exec, inspect, disk reclaim preview, OOM diagnostics, confirm-gated MCP server. No Electron, no account, no telemetry.">
 <meta property="og:title" content="PLASMA(1) — ~1MB container TUI + safe MCP server">
-<meta property="og:description" content="Your containers, in 0.98 MB. Docker/Podman dashboard + confirm-gated MCP server for your AI agent.">
+<meta property="og:description" content="Your containers, in 1.08 MB. Docker/Podman dashboard + confirm-gated MCP server for your AI agent.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://omnilertlab.github.io/plasma/">
 <meta property="og:image" content="https://omnilertlab.github.io/plasma/og-card.png">
@@ -133,7 +133,7 @@ footer a{color:var(--ink)}
 
 <div class="mast"><div class="wrap">
 <span><b>PLASMA(1)</b> &nbsp;v0.3.0 &nbsp;·&nbsp; MIT &nbsp;·&nbsp; written in Blood</span>
-<span id="weight">BINARY: 0.98 MB</span>
+<span id="weight">BINARY: 1.08 MB</span>
 <span><a href="https://github.com/omnilertlab/plasma">github.com/omnilertlab/plasma</a></span>
 </div></div>
 
@@ -142,7 +142,7 @@ footer a{color:var(--ink)}
  <div>
   <div class="brand"><img src="logo.svg" alt="Plasma mark: Blood droplet holding a plasma orb">
    <span>plasma<small>container tui + safe mcp server</small></span></div>
-  <h1>Your<br>containers.<br><span class="mb">0.98&nbsp;MB.</span></h1>
+  <h1>Your<br>containers.<br><span class="mb">1.08&nbsp;MB.</span></h1>
   <p class="scope">Plasma attaches to the <b>Docker or Podman daemon you already run</b> —
   it is the dashboard, not a runtime — locally, or over ssh/tcp. Compose stacks,
   exec shell, inspect, disk-reclaim preview,
@@ -171,8 +171,8 @@ footer a{color:var(--ink)}
 </header>
 
 <div class="spec">
- <div><b>0.98 MB</b><span>single binary, linux x86_64</span></div>
- <div><b>~3 MB</b><span>idle RAM, TUI open</span></div>
+ <div><b>1.08 MB</b><span>single binary, linux x86_64</span></div>
+ <div><b>~4 MB</b><span>idle RAM, TUI open, 20 containers</span></div>
  <div><b>~1.2 ms</b><span>cold start</span></div>
  <div><b>0</b><span>accounts · telemetry · electron</span></div>
 </div>
@@ -263,8 +263,8 @@ blood build --release --opt=z --lto=full -o plasma</pre></div>
  <table>
   <thead><tr><th></th><th>Plasma</th><th>lazydocker v0.25.2</th></tr></thead>
   <tbody>
-  <tr><th>Binary size</th><td class="p">0.98 MB</td><td>12.85 MB</td></tr>
-  <tr><th>Idle RAM (TUI)</th><td class="p">~3 MB</td><td>~18–20 MB</td></tr>
+  <tr><th>Binary size</th><td class="p">1.08 MB</td><td>12.85 MB</td></tr>
+  <tr><th>Idle RAM (TUI)</th><td class="p">~4 MB</td><td>~18–20 MB</td></tr>
   <tr><th>Cold start</th><td class="p">~1.2 ms</td><td>41–46 ms</td></tr>
   <tr><th>Exec shell / inspect / log search</th><td class="p">yes</td><td>yes</td></tr>
   <tr><th>Disk reclaim, exact dry-run preview</th><td class="p">yes, volumes separate</td><td>bulk prune, no preview</td></tr>
@@ -330,7 +330,7 @@ copyBtn.addEventListener('click',function(){
 });
 /* page weight, printed like a datasheet */
 try{var kb=(new Blob([document.documentElement.outerHTML]).size/1024).toFixed(1);
-  document.getElementById('weight').textContent='PAGE: '+kb+' KB HTML · BINARY: 0.98 MB';}catch(e){}
+  document.getElementById('weight').textContent='PAGE: '+kb+' KB HTML · BINARY: 1.08 MB';}catch(e){}
 /* labelled keyboard simulation */
 var data=[
  ['web','nginx:1.27','running','41 MB','0.4%'],
