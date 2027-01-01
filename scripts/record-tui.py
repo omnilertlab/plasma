@@ -108,6 +108,9 @@ def main():
     print(f"cast: {OUT} events={len(events)} bytes={len(buf)} rc={rc} alive={alive}")
     for needle in (b"plasma", b"Reclaim", b"inspect", b"hello-from-inside"):
         print(f"  contains {needle!r}: {needle.lower() in plain.lower()}")
+    if rc != 0:
+        print("--- last screen text ---")
+        print(plain[-3000:].decode(errors="replace"))
     return 0 if rc == 0 else 1
 
 if __name__ == "__main__":

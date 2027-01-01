@@ -228,6 +228,8 @@ jobs:
           docker ps -a --format '{{.Names}} {{.Status}}'
       - name: Record TUI journey + MCP confirm gate (asciinema casts)
         run: |
+          time ./plasma doctor
+          time ./plasma ps
           export PLASMA_DEMO_SOURCE="real Docker daemon · GitHub Actions ubuntu-24.04 · $(date -u +%F)"
           python3 scripts/record-tui.py ./plasma assets/tui-demo.cast
           python3 scripts/record-mcp.py ./plasma assets/mcp-demo.cast plasma-ci-cache
@@ -240,6 +242,7 @@ jobs:
           /tmp/agg --cols 110 --rows 36 assets/mcp-demo.cast assets/mcp-demo.gif
           ls -lh assets/*.gif
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: plasma-recordings
           path: |

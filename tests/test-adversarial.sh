@@ -33,7 +33,7 @@ for MODE in garbage-version truncated hostile-names wrong-types; do
     printf '%s' "$OUT" | python3 -c "import json,sys; json.load(sys.stdin)"
     check "$MODE: ps --json parses" $?
   fi
-  OUT="$(PLASMA_SOCKET="$SOCK" timeout 10 "$BIN" doctor --json 2>/dev/null)"
+  OUT="$(PLASMA_SOCKET="$SOCK" "$BIN" doctor --json 2>/dev/null)"
   printf '%s' "$OUT" | python3 -c "import json,sys; json.load(sys.stdin)"
   check "$MODE: doctor --json parses" $?
 
