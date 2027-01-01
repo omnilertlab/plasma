@@ -132,7 +132,9 @@ def stats_for(c, one_shot=False):
     # gentle wobble so sparklines move
     wob = 1.0 + 0.06 * ((int(time.time() * 2) + len(name)) % 5 - 2) / 2
     mem = int(mem * wob)
-    cpu_pct = STATS_CPU.get(name, 2.0 if name.startswith("bench-") else 0.0) * wob
+    # CPU rate is fixed (no wobble): cpu_total must be monotonic or a
+    # two-sample delta can go backwards when the wobble phase flips.
+    cpu_pct = STATS_CPU.get(name, 2.0 if name.startswith("bench-") else 0.0)
     online = 8
     # Counters advance with wall time like a real daemon, so a client
     # taking two one-shot samples 200 ms apart can derive CPU% from
