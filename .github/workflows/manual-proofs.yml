@@ -1,0 +1,80 @@
+name: Manual proofs (real demo recording, Colima attempt)
+
+# Run by hand when a proof needs refreshing. The demo job records Plasma
+# against a REAL Docker daemon with real containers and uploads
+# demo.gif/demo.cast/demo-transcript.txt as an artifact; a human/agent
+# then commits the artifact to assets/ (CI never commits to main itself).
+# The Colima job is an honest attempt: if the macOS runner cannot run a
+# VM, it fails and the README keeps Colima labelled experimental.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  demo:
+    name: Record real demo (real Docker, real containers)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build + record
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build --release --opt=z --lto=full -o plasma
+          ./plasma version
+          docker --version
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core > /dev/null
+          python3 -m pip install --quiet pillow
+          export PLASMA_DEMO_SOURCE="real Docker daemon · GitHub Actions ubuntu-24.04 · $(date -u +%F)"
+          python3 scripts/record-real-demo.py ./plasma assets
+          cat assets/demo-transcript.txt
+
+      - name: Upload demo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plasma-real-demo
+          path: |
+            assets/demo.gif
+            assets/demo.png
+            assets/demo.cast
+            assets/demo-transcript.txt
+
+  colima:
+    name: Colima attempt (macOS runner)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build --release --opt=z --lto=full -o plasma
+          ./plasma version
+
+      - name: Install and start Colima
+        run: |
+          brew install colima docker
+          colima version
+          colima start --cpu 2 --memory 4 --disk 20
+          colima status
+          docker run -d --name plasma-colima-web -p 18082:80 nginx:alpine
+          ./plasma doctor
+          ./plasma ps
+          ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); names=[c.get('name','') for c in d['containers']]; print('colima containers:', names); assert any('plasma-colima-web' in n for n in names), names"
+          ./plasma ports
+          ./plasma reclaim --dry-run

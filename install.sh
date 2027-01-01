@@ -10,7 +10,9 @@ os="$(uname -s)"
 arch="$(uname -m)"
 case "$os/$arch" in
   Linux/x86_64) asset="plasma-linux-x86_64" ;;
+  Linux/aarch64|Linux/arm64) asset="plasma-linux-arm64" ;;
   Darwin/arm64) asset="plasma-macos-arm64" ;;
+  Darwin/x86_64) asset="plasma-macos-x86_64" ;;
   *)
     echo "plasma: no prebuilt binary for $os/$arch yet." >&2
     echo "Build from source: https://github.com/$REPO#install" >&2

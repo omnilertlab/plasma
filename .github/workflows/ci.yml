@@ -13,8 +13,12 @@ jobs:
         include:
           - os: ubuntu-latest
             asset: plasma-linux-x86_64
+          - os: ubuntu-24.04-arm
+            asset: plasma-linux-arm64
           - os: macos-15
             asset: plasma-macos-arm64
+          - os: macos-15-intel
+            asset: plasma-macos-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +38,7 @@ jobs:
       - name: Check + unit tests
         run: |
           blood --version
+          uname -m
           blood check
           blood test
 
@@ -65,3 +70,44 @@ jobs:
         with:
           name: ${{ matrix.asset }}
           path: plasma
+
+  podman:
+    name: Real Podman (Linux runner)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build --release --opt=z --lto=full -o plasma
+          ./plasma version
+
+      - name: Real Podman socket + real container
+        run: |
+          podman --version
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          mkdir -p "$XDG_RUNTIME_DIR/podman"
+          podman system service --time=0 "unix://$XDG_RUNTIME_DIR/podman/podman.sock" &
+          for i in $(seq 1 30); do [ -S "$XDG_RUNTIME_DIR/podman/podman.sock" ] && break; sleep 1; done
+          ls -l "$XDG_RUNTIME_DIR/podman/podman.sock"
+          podman run -d --name plasma-podman-web -p 18081:80 docker.io/library/nginx:alpine
+          podman run --name plasma-podman-stopped docker.io/library/alpine true
+          echo "== explicit socket =="
+          PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma doctor
+          PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma ps
+          PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); names=[c.get('name','') for c in d['containers']]; print('podman containers:', names); assert any('plasma-podman-web' in n for n in names), names"
+          PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma ports
+          PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma reclaim --dry-run
+          echo "== auto-detect (Docker socket temporarily moved aside) =="
+          sudo mv /var/run/docker.sock /tmp/docker.sock.ci-bak
+          trap 'sudo mv /tmp/docker.sock.ci-bak /var/run/docker.sock' EXIT
+          ./plasma doctor
+          ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); names=[c.get('name','') for c in d['containers']]; print('auto-detect containers:', names); assert any('plasma-podman-web' in n for n in names), names"

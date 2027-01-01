@@ -6,7 +6,7 @@ namespace plasma
 // telemetry, no TLS, no shelling out to the docker CLI.
 // Written in Blood (pinned 0.0.29, early pre-alpha upstream).
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 // ---------- small helpers ----------
 
@@ -1579,7 +1579,7 @@ fn mcp_dispatch(name: str, args_raw: str) -> str needs { std.sys.Host } {
             let snap = fetch_snap(rt.clone())
             let plan = reclaim_plan(snap)
             if !confirm {
-                "Refusing to reclaim without confirm=true. Preview first (reclaim_preview), show the user the exact items and bytes, get approval, then call with confirm=true. Volumes are never deleted via MCP in v0.1.\n${plan_json(plan, false)}"
+                "Refusing to reclaim without confirm=true. Preview first (reclaim_preview), show the user the exact items and bytes, get approval, then call with confirm=true. Volumes are never deleted via MCP in v0.2.\n${plan_json(plan, false)}"
             } else {
                 let (freed, failed, log) = execute_plan(rt.socket, plan, false)
                 "{\"freed_bytes\":$freed,\"failed\":$failed,\"log\":${jq(std.text.join(log, "\n"))},\"volumes_deleted\":0}"
