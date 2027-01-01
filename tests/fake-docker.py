@@ -446,6 +446,20 @@ def serve_conn(conn):
                          b"Content-Type: application/vnd.docker.raw-stream\r\n\r\n")
             serve_exec(conn, ex, body[want:])
             return
+        if path == "/events" and method == "GET":
+            # docker events stream: chunked, one event, then hold open
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                         b"Transfer-Encoding: chunked\r\n\r\n")
+            ev = json.dumps({"Type": "container", "Action": "start",
+                             "Actor": {"ID": "a1b2", "Attributes": {"name": "shop-web"}},
+                             "time": 1767000000}).encode() + b"\n"
+            conn.sendall(f"{len(ev):x}\r\n".encode() + ev + b"\r\n")
+            try:
+                while conn.recv(4096):
+                    pass
+            except OSError:
+                pass
+            return
         status, ctype, payload, chunked = handle(method, path, query)
         if status == "EXEC_CREATE":
             ctr = ctype

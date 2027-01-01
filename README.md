@@ -13,7 +13,7 @@ sockets auto-detected (experimental on real Macs — see Honesty box).
 **Read-only by default · byte-exact dry-run preview before any
 delete · volumes excluded unless you type `DELETE VOLUMES`**
 
-`~1 MB single binary · 1.2 ms cold start · no Electron · no account · no telemetry`
+`ps in ~0.3 s end-to-end at 20 real containers (CI-measured, p95 asserted) · ~1 MB single binary · no Electron · no account · no telemetry`
 **Written in [Blood](https://github.com/anomalyco/blood).**
 
 [Install](#install) · [Demo](#demo) · [MCP](#mcp-for-ai-agents) · [Benchmarks](docs/BENCHMARKS.md) · [Site](https://omnilertlab.github.io/plasma/)
@@ -59,7 +59,12 @@ Or download the binary directly from
 x86_64 + arm64, macOS Apple Silicon + Intel), verify it against
 `SHA256SUMS` (build provenance is attested — `gh attestation verify`),
 and put it anywhere on your `PATH`. It is one file, linked only against
-libc. macOS binaries are ad-hoc codesigned, **not notarized** (no Apple
+libc. Per-platform release sizes (v0.4.0 assets; v0.5.0 in
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md)): Linux x86_64 **1.08 MB**,
+Linux arm64 **0.98 MB**, macOS Apple Silicon **1.01 MB**, macOS Intel
+**1.16 MB** — "~1 MB" is the range, not every platform. Builds are
+reproducible: CI builds twice in clean directories and compares
+SHA-256 on every push (job `reproducible`). macOS binaries are ad-hoc codesigned, **not notarized** (no Apple
 Developer ID yet): if Gatekeeper objects, right-click → Open once.
 
 Or paste this prompt into your coding agent:
@@ -91,9 +96,17 @@ blood build --release --opt=z --lto=full -o plasma
   `DOCKER_HOST=unix://…|tcp://…|ssh://…` and `PLASMA_SOCKET`.
   Remote hosts work too: `DOCKER_HOST=ssh://user@vps plasma ps`
   (system ssh + `docker system dial-stdio`, encrypted, auth/host-key
-  inherited from your ssh config) or plain `tcp://host:2375`
-  (no TLS — trusted LAN only, `doctor` warns, and Plasma refuses it
-  if you have TLS env set rather than downgrading silently).
+  inherited from your ssh config), TLS with client certs
+  (`DOCKER_HOST=tcp://host:2376 DOCKER_TLS_VERIFY=1
+  DOCKER_CERT_PATH=~/.docker plasma ps` — docker CLI cert layout
+  `ca.pem`/`cert.pem`/`key.pem`, server hostname/IP verified, spoken
+  through the system `openssl s_client` exactly like ssh rides the
+  system ssh; `DOCKER_TLS=1` = encrypt without verify, warned), or
+  plain `tcp://host:2375` (trusted LAN only, `doctor` warns).
+  ssh/TLS requests run in parallel batches, so remote `ps` costs
+  ~one round-trip, not one per container. Windows: no native binary
+  (blocked upstream) — the supported path is WSL2, CI-tested on a
+  Windows runner; exact steps in [docs/WSL2.md](docs/WSL2.md).
   `plasma doctor` shows what it found, everything it tried, and
   honest notes for inputs it cannot honour. Zero config.
 - **Fast stats** — per-container stats are pipelined one-shot
@@ -145,7 +158,8 @@ blood build --release --opt=z --lto=full -o plasma
 - **Keyboard-first TUI** — `j/k` select, `e` exec shell, `i` inspect,
   `l` logs (`/` searches), `c` compose stacks, `R` reclaim preview,
   `p` ports, `w` why, `s/x/t` start/stop/restart (container or
-  stack), `r` refresh (auto-refreshes every 5 s on the dashboard),
+  stack), `r` refresh (dashboard refreshes on `docker events` +
+  a 30 s stats tick — no 5 s polling),
   `q` quit.
 
 ```sh
@@ -220,10 +234,11 @@ reclaim?"* — it will answer with exact gigabytes.
 
 |  | **Plasma** | Docker Desktop | lazydocker | Portainer |
 |---|---|---|---|---|
-| App size | **1.08 MB**¹ (Linux x86_64; 0.98–0.99 MB arm64) | ~2.1 GB² | 12.85 MB³ | server image + DB |
+| App size | **0.98–1.16 MB**¹ by platform (Linux x86_64 1.08, arm64 0.98; macOS arm64 1.01, Intel 1.16) | ~2.1 GB² | 12.85 MB³ | server image + DB |
 | Idle RAM (dashboard) | **~4.0 MB**¹ (real daemon, 20 containers) | 2.9 GB² (engine + 1 nginx) | ~18.2 MB³ (TUI, 3 s) | server + browser tab |
-| Cold start | **~0.6–1.2 ms**¹ | 2.4 s to API-ready² | 41–46 ms³ (`--version`) | boot + login |
-| Works with Docker / Podman / Colima / OrbStack | ✅ Docker + Podman verified in CI (real daemons, real containers, exec included); Colima/OrbStack + Docker contexts auto-detected, experimental on real Macs; remote via `ssh://`/`tcp://` | Docker only | one socket; Podman unofficial | ✅ (server-side) |
+| End-to-end `ps` (20 real containers) | **~304 ms median**¹ (CI, real daemon; mostly the daemon's own `/system/df`) | — (GUI) | — (TUI only) | — (web UI) |
+| Cold start | ~0.6–1.2 ms¹ (process start only — the row above is what you wait for) | 2.4 s to API-ready² | 41–46 ms³ (`--version`) | boot + login |
+| Works with Docker / Podman / Colima / OrbStack | ✅ Docker + Podman verified in CI (real daemons, real containers, exec included); Colima/OrbStack + Docker contexts auto-detected, experimental on real Macs; remote via `ssh://`, TLS `tcp://` (client certs), plain `tcp://`; Windows via WSL2 (CI-tested) | Docker only | one socket; Podman unofficial | ✅ (server-side) |
 | Exec shell into container | ✅ `e` / `plasma exec`, bash→sh probe | ✅ | ✅ | ✅ |
 | Inspect env/mounts/health | ✅ | ✅ | ◐ | ✅ |
 | "What ate my disk?" ranked by GB | ✅ | buried | ❌ | ◐ |
@@ -267,22 +282,43 @@ on top.</sub>
 - **Plasma is a dashboard, not a runtime.** It cannot shrink your Docker
   Desktop VM's RAM. If the VM itself is the problem, switch runtime
   (OrbStack/Colima/Podman) — Plasma works with all of them.
-- **Blood is early pre-alpha** (pinned 0.0.29). The binary is small and
-  fast; the language underneath may change. Plasma's core is a thin
-  Docker-API client, so it can move if it must.
-- **Remote hosts: ssh yes, TLS no.** `ssh://` endpoints ride your
-  system ssh (encrypted, your config/agent for auth and host keys,
-  BatchMode — must work unattended; verified in CI against a real
-  sshd + `docker system dial-stdio`). `tcp://` is plain HTTP with
-  **no TLS client certs** — trusted LAN only, warned about in
-  `doctor`, and refused when TLS env vars are set. There is no
-  Plasma-implemented TLS, partly because Blood's crypto is
-  unaudited.
-- **No Windows build.** Blood 0.0.29 rejects the POSIX
-  `fcntl`/`poll` surface Plasma's exec pump uses when targeting
-  `x86_64-pc-windows-msvc`; CI records the exact error on every
-  push (job `windows-attempt`). WSL2 with a Linux binary + socket
-  forwarding is untested. We will not claim Windows until a binary
+- **Blood is early pre-alpha** (pinned 0.0.29, one upstream
+  maintainer). The binary is small and fast; the language underneath
+  may change. **If Blood stalls:** the compiler is pinned by version
+  and SHA-256 (Dockerfile), builds are reproducible (CI verifies
+  identical SHA-256 from two clean builds), and released binaries
+  keep working without upstream — nothing phones home or expires.
+  Plasma's core is a thin Docker-API client (nine small modules,
+  HTTP/1.1 over socket/ssh/openssl), so a port to another language
+  is a rewrite of a small codebase, not a rescue operation; the
+  MCP/CLI surface and test fixtures are language-independent and
+  would carry over. What you should not do is bet a production
+  fleet on a pre-alpha compiler's roadmap — Plasma is a dashboard,
+  and it can be replaced by lazydocker in an afternoon if it ever
+  has to be.
+- **Remote hosts: ssh and TLS, both via system tools.** `ssh://`
+  rides your system ssh (encrypted, your config/agent for auth and
+  host keys, BatchMode — must work unattended; verified in CI
+  against a real sshd + `docker system dial-stdio`). TLS `tcp://`
+  (DOCKER_TLS_VERIFY/DOCKER_CERT_PATH, docker CLI cert layout) rides
+  the system `openssl s_client` with hostname/IP verification —
+  Blood 0.0.29 has no default TLS backend (only an early FFI
+  AWS-LC package that would multiply the binary size), so Plasma
+  implements no TLS itself and trusts the same OpenSSL your system
+  already trusts; verified in CI against a real mTLS handshake
+  (wrong CA refused, exec included). macOS ships LibreSSL as
+  `openssl` — its `s_client` flags are compatible on paper but
+  untested on a real Mac. Plain `tcp://` remains trusted-LAN only,
+  warned about in `doctor`.
+- **No native Windows build; WSL2 is the Windows path.** Blood
+  0.0.29 rejects the POSIX `fcntl`/`poll` surface Plasma's exec pump
+  uses when targeting `x86_64-pc-windows-msvc`; CI records the exact
+  error on every push (job `windows-attempt`). The Linux binary
+  inside WSL2 is CI-tested on a Windows runner (job `windows-wsl2`:
+  real WSL2 distro, doctor/ps/exec/stacks against a distro socket).
+  Docker Desktop's WSL-integration socket is documented in
+  [docs/WSL2.md](docs/WSL2.md) but not CI-proven (Desktop isn't on
+  the runner). We will not claim native Windows until a binary
   exists and passes the suite.
 - **The `:ro` socket mount is not read-only.** See SECURITY.md —
   including the socket-proxy compose example for a genuinely
@@ -294,8 +330,8 @@ on top.</sub>
 
 ## Roadmap
 
-- Windows build (blocked on Blood's POSIX-only exec surface) ·
-  TLS client certs for `tcp://` · image layer inspector (lite)
+- Native Windows build (blocked on Blood's POSIX-only exec surface;
+  WSL2 path shipped) · image layer inspector (lite)
 - Port conflict finder vs host listeners
 - Volume backup/restore · scheduled reclaim (only once trust is earned)
 - GUI (only if the TUI proves demand)
@@ -311,7 +347,8 @@ blood build --release --opt=z --lto=full -o plasma
 bash tests/run-tests.sh ./plasma        # 70 integration tests vs fake Docker
 bash tests/test-discovery.sh ./plasma   # fake-HOME context/socket discovery
 bash tests/test-adversarial.sh ./plasma # malformed-daemon fixtures
-bash tests/test-transport.sh ./plasma   # tcp/ssh endpoints + stats latency
+bash tests/test-transport.sh ./plasma   # tcp/ssh/TLS endpoints, parallel-ssh + stats latency
+python3 tests/fuzz_parsers.py ./plasma  # seeded parser fuzz (daemon/MCP/endpoints)
 python3 scripts/bench.py ./plasma       # size / startup / idle RSS
 python3 scripts/record-tui.py ./plasma assets/tui-demo.cast  # PTY TUI recording
 python3 scripts/record-mcp.py ./plasma assets/mcp-demo.cast  # MCP confirm-gate recording
@@ -321,10 +358,12 @@ The integration suite runs against `tests/fake-docker.py`, a fake Docker
 Engine API with realistic data and real mutations — reclaim must free
 exactly the previewed bytes, or the suite fails. CI additionally runs
 everything against **real Docker and real Podman** daemons (exec,
-inspect, logs, compose stacks, `tcp://` and real-sshd `ssh://`
+inspect, logs, compose stacks, `tcp://`, mTLS and real-sshd `ssh://`
 included), builds the container image, benchmarks against
-lazydocker with 20 real containers (including `ps` latency, target
-<500 ms), records the TUI/MCP demos in a PTY, and records the
+lazydocker with 20 real containers (`ps` median + p95 asserted) and
+at 120 containers for scale, fuzzes the daemon/MCP/endpoint parsers,
+verifies reproducible builds, tests the WSL2 path on a Windows
+runner, records the TUI/MCP demos in a PTY, and records the native
 Windows build rejection.
 
 ## Licence

@@ -196,3 +196,42 @@ Same run, TUI vs lazydocker (60 s, 20 containers): Plasma binary
 2,784 KiB) with the tcp/ssh transports and stacks — stated, not
 hidden; it is still ~12× smaller and ~6× lighter than lazydocker
 in this measurement.
+
+## v0.5.0: scale, remote parallelism, TLS, fuzz, reproducibility
+
+- **Per-platform sizes** (v0.4.0 release assets; v0.5.0 assets are
+  listed on the release page and in the flake/brew hashes):
+  Linux x86_64 1,084,296 B, Linux arm64 984,952 B,
+  macOS Apple Silicon 1,005,024 B, macOS Intel 1,155,360 B.
+  "~1 MB" is that range. Local v0.5.0 Linux x86_64 build:
+  1,093,808 B.
+- **Lead number is end-to-end latency, not cold start.** Cold start
+  (~0.6 ms) is process start only; what a user waits for is `ps`
+  against a real daemon (~304 ms median at 20 containers, v0.4 CI;
+  p95 now asserted in CI too, 15 runs). Scale job `bench-scale`
+  measures median + p95 at **120 real containers** on every push
+  and asserts ps p95 < 5 s; the job summary/artifact carries the
+  current numbers.
+- **ssh/TLS parallelism** (fixture, `tests/test-transport.sh`):
+  24 running containers, 100 ms simulated RTT per ssh connection.
+  Sequential per-request ssh (v0.4 design) would pay ~52 connections
+  ≈ 5.2 s of RTT alone; v0.5 parallel batches (16) measured
+  **2,096 ms** end-to-end on the local VM — the remainder is mostly
+  spawning 52 Python shim processes on 1.5 CPUs, which real `ssh`
+  (a small C binary) does not cost. The test asserts < 3 s.
+- **TLS fixture**: `ps --json` over mTLS (openssl s_client children,
+  7-container fixture) measured 198 ms locally; wrong-CA and
+  plain-to-TLS-daemon both fail closed (exit 3) in the same suite.
+- **TUI refresh** is event-driven (`GET /events` stream + 30 s
+  stats tick) instead of 5 s polling: idle daemon traffic is zero
+  between events; verified in a PTY against the fixture's `/events`
+  stream and its fallback when the stream dies.
+- **Fuzzing**: `tests/fuzz_parsers.py`, seeded (20270101), bounded
+  in CI (150 daemon-response + 100 MCP-input + 50 endpoint cases):
+  no trap, no hang, stdout JSON stays valid.
+- **Reproducible builds**: two clean-directory builds produced
+  identical SHA-256 locally
+  (`750dea73c67f85bf68793794408741d2d41c157c221a811cf663b9072b05aeca`
+  for the local v0.5.0 Linux x86_64 build at the time of writing);
+  CI job `reproducible` re-verifies on every push and publishes
+  the hashes.

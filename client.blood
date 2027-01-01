@@ -82,8 +82,14 @@ fn dechunk(body: str) -> str {
 // socket-proxy for encrypted remote access, doctor says so plainly).
 // ssh:// spawns the system ssh and speaks HTTP through
 // `docker system dial-stdio` on the remote host, exactly like the
-// docker CLI's ssh contexts. No shell is involved on either side:
-// ssh is exec'd with an argv array and the remote command is fixed.
+// docker CLI's ssh contexts. tcp:// with DOCKER_TLS_VERIFY (or
+// DOCKER_TLS / DOCKER_CERT_PATH) spawns the system `openssl s_client`
+// with the docker CLI's cert layout (ca.pem/cert.pem/key.pem under
+// DOCKER_CERT_PATH, default ~/.docker) and speaks HTTP through it —
+// Blood 0.0.29 has no default TLS backend (only the early FFI
+// tls.awslc package, which would multiply the binary size), so TLS
+// rides a system tool exactly like ssh does. No shell is involved:
+// both are exec'd with argv arrays and fixed arguments.
 
 fn endpoint_kind(ep: str) -> str {
     if ep.starts_with("tcp://") {
@@ -316,23 +322,158 @@ fn spawn_ssh(ep: str) -> Option<std.sys.IoChild> needs { std.sys.Host } {
     }
 }
 
-fn http_req_ssh(ep: str, req: str) -> Resp needs { std.sys.Host } {
-    let (target, _port, err) = parse_ssh(ep)
-    if err.len() > 0 {
-        return Resp { status: 0, body: err }
+// TLS mode for tcp:// from the docker CLI's env contract:
+//   DOCKER_TLS_VERIFY set (non-"0")  -> verify server against ca.pem,
+//                                       present cert.pem/key.pem
+//   DOCKER_TLS set (non-"0")         -> encrypt + client cert, no
+//                                       server verification (docker
+//                                       --tls semantics; doctor warns)
+//   DOCKER_CERT_PATH alone           -> treated as verify intent
+//                                       (Plasma used to refuse this
+//                                       combination; attempting TLS is
+//                                       the honest reading of it)
+//   none                             -> plain HTTP
+fn tls_mode() -> str needs { std.sys.Env } {
+    let verify = std.sys.Env.var("DOCKER_TLS_VERIFY") ?? ""
+    if verify.len() > 0 && verify != "0" {
+        return "verify"
     }
-    let child = match spawn_ssh(ep) {
-        .Some(c) => c,
-        .None => return Resp { status: 0, body: "could not spawn system ssh (is OpenSSH installed and on PATH?)" },
+    let tls = std.sys.Env.var("DOCKER_TLS") ?? ""
+    if tls.len() > 0 && tls != "0" {
+        return "encrypt"
     }
-    let wrote = try {
-        std.sys.IoChild.write_all(mut child, std.bytes.of_str(req))?
-        true
-    } catch { _ => false }
-    if !wrote {
-        std.sys.IoChild.abort(move child)
-        return Resp { status: 0, body: "ssh to $target failed while sending (check `ssh $target docker version` works non-interactively)" }
+    let certs = std.sys.Env.var("DOCKER_CERT_PATH") ?? ""
+    if certs.len() > 0 {
+        return "verify"
     }
+    ""
+}
+
+fn tls_cert_path() -> str needs { std.sys.Env } {
+    let certs = std.sys.Env.var("DOCKER_CERT_PATH") ?? ""
+    if certs.len() > 0 {
+        return certs
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    "$home/.docker"
+}
+
+fn is_ip_literal(host: str) -> bool {
+    // digits+dots (v4) or contains ':' (v6, brackets already stripped)
+    if host.contains(":") {
+        return true
+    }
+    for b in std.bytes.of_str(host) {
+        if !(b >= 48 && b <= 57) && b != 46 {
+            return false
+        }
+    }
+    host.len() > 0
+}
+
+// Hostnames/IPs only in the openssl argv — anything else is refused
+// before spawn, even though argv exec has no shell to inject into.
+fn tls_host_ok(host: str) -> bool {
+    if host.len() == 0 || host.starts_with("-") {
+        return false
+    }
+    for b in std.bytes.of_str(host) {
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 58
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn spawn_tls(ep: str) -> Option<std.sys.IoChild> needs { std.sys.Host } {
+    let (host, port, err) = parse_tcp(ep)
+    if err.len() > 0 || !tls_host_ok(host) {
+        return .None
+    }
+    let mode = tls_mode()
+    let cert_path = tls_cert_path()
+    let connect = if host.contains(":") { "[$host]:$port" } else { "$host:$port" }
+    let cmd = std.sys.command("openssl")
+    std.sys.arg(mut cmd, "s_client")
+    std.sys.arg(mut cmd, "-connect")
+    std.sys.arg(mut cmd, connect)
+    std.sys.arg(mut cmd, "-quiet")
+    std.sys.arg(mut cmd, "-ign_eof")
+    if mode == "verify" {
+        std.sys.arg(mut cmd, "-verify_return_error")
+        std.sys.arg(mut cmd, "-CAfile")
+        std.sys.arg(mut cmd, "$cert_path/ca.pem")
+        if is_ip_literal(host) {
+            std.sys.arg(mut cmd, "-verify_ip")
+            std.sys.arg(mut cmd, host.clone())
+        } else {
+            std.sys.arg(mut cmd, "-verify_hostname")
+            std.sys.arg(mut cmd, host.clone())
+            std.sys.arg(mut cmd, "-servername")
+            std.sys.arg(mut cmd, host.clone())
+        }
+    }
+    std.sys.arg(mut cmd, "-cert")
+    std.sys.arg(mut cmd, "$cert_path/cert.pem")
+    std.sys.arg(mut cmd, "-key")
+    std.sys.arg(mut cmd, "$cert_path/key.pem")
+    try {
+        .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)
+    } catch {
+        _ => .None
+    }
+}
+
+// Endpoints spoken through a child process's stdio: ssh:// always,
+// tcp:// when TLS env asks for it. Everything else is a direct fd.
+fn is_pipe_endpoint(ep: str) -> bool needs { std.sys.Env } {
+    endpoint_kind(ep) == "ssh"
+        || (endpoint_kind(ep) == "tcp" && tls_mode().len() > 0)
+}
+
+fn spawn_pipe(ep: str) -> Option<std.sys.IoChild> needs { std.sys.Host } {
+    if endpoint_kind(ep) == "ssh" {
+        spawn_ssh(ep)
+    } else {
+        spawn_tls(ep)
+    }
+}
+
+fn pipe_label(ep: str) -> str {
+    if endpoint_kind(ep) == "ssh" {
+        let (target, _port, _err) = parse_ssh(ep)
+        "ssh to $target"
+    } else {
+        let (host, port, _err) = parse_tcp(ep)
+        "TLS to $host:$port"
+    }
+}
+
+fn pipe_spawn_hint(ep: str) -> str needs { std.sys.Env } {
+    if endpoint_kind(ep) == "ssh" {
+        "could not spawn system ssh (is OpenSSH installed and on PATH?)"
+    } else {
+        "could not spawn system openssl for TLS (is OpenSSL installed and on PATH? certs expected at ${tls_cert_path()}/ca.pem, cert.pem, key.pem)"
+    }
+}
+
+fn pipe_fail_hint(ep: str) -> str needs { std.sys.Env } {
+    if endpoint_kind(ep) == "ssh" {
+        let (target, _port, _err) = parse_ssh(ep)
+        "check `ssh $target docker version` works non-interactively"
+    } else {
+        "check the daemon speaks TLS on that port and ${tls_cert_path()} holds ca.pem/cert.pem/key.pem for it (DOCKER_TLS_VERIFY/DOCKER_CERT_PATH, docker CLI layout)"
+    }
+}
+
+// Read one HTTP response from a pipe child, then abort it. EOF may
+// lag behind the response (ssh keeps the channel open, openssl
+// -ign_eof likewise), so completeness is judged on the HTTP framing.
+fn read_pipe_resp(ep: str, move child: std.sys.IoChild) -> Resp
+    needs { std.sys.Host }
+{
     let buf = std.bytes.Bytes.new()
     let rounds: u64 = 0
     loop {
@@ -360,11 +501,41 @@ fn http_req_ssh(ep: str, req: str) -> Resp needs { std.sys.Host } {
         std.sys.IoChild.abort(move child)
         return Resp {
             status: 0,
-            body: "ssh to $target returned no Docker API response${if emsg.len() > 0 { ": $emsg" } else { " (check `ssh $target docker version` works non-interactively)" }}",
+            body: "${pipe_label(ep)} returned no Docker API response${if emsg.len() > 0 { ": ${trunc(emsg, 300)}" } else { " (${pipe_fail_hint(ep)})" }}",
         }
     }
     std.sys.IoChild.abort(move child)
     parse_http_resp(raw)
+}
+
+fn http_req_pipe(ep: str, req: str) -> Resp needs { std.sys.Host } {
+    if endpoint_kind(ep) == "ssh" {
+        let (_target, _port, err) = parse_ssh(ep)
+        if err.len() > 0 {
+            return Resp { status: 0, body: err }
+        }
+    } else {
+        let (host, _port, err) = parse_tcp(ep)
+        if err.len() > 0 {
+            return Resp { status: 0, body: err }
+        }
+        if !tls_host_ok(host) {
+            return Resp { status: 0, body: "bad tcp:// host in '$ep' for TLS (hostname or IP literal only)" }
+        }
+    }
+    let child = match spawn_pipe(ep) {
+        .Some(c) => c,
+        .None => return Resp { status: 0, body: pipe_spawn_hint(ep) },
+    }
+    let wrote = try {
+        std.sys.IoChild.write_all(mut child, std.bytes.of_str(req))?
+        true
+    } catch { _ => false }
+    if !wrote {
+        std.sys.IoChild.abort(move child)
+        return Resp { status: 0, body: "${pipe_label(ep)} failed while sending (${pipe_fail_hint(ep)})" }
+    }
+    read_pipe_resp(ep, move child)
 }
 
 fn http_req_body(socket: str, method: str, path: str, body: str) -> Resp
@@ -372,8 +543,8 @@ fn http_req_body(socket: str, method: str, path: str, body: str) -> Resp
     fails { std.sys.IoError, std.Malformed }
 {
     let req = build_http_req(method, path, body)
-    if endpoint_kind(socket) == "ssh" {
-        return http_req_ssh(socket, req)
+    if is_pipe_endpoint(socket) {
+        return http_req_pipe(socket, req)
     }
     if endpoint_kind(socket) == "unsupported" {
         return Resp { status: 0, body: "unsupported endpoint '$socket'" }
@@ -401,15 +572,67 @@ struct Req {
 // connection concurrently, so N stats calls cost ~one call's latency
 // instead of N — without needing threads (Blood's Unix service is not
 // shareable across PoolTasks workers; the daemon is the thread pool).
-// Batches of 32 bound open fds. ssh:// falls back to sequential
-// (each request is its own ssh + dial-stdio).
+// Batches of 32 bound open fds. Pipe endpoints (ssh://, TLS tcp://)
+// parallelise the same way: every child in the batch is spawned and
+// sent its request before any response is read, so N stats calls
+// cost ~one ssh/TLS round-trip instead of N sequential ones (the
+// remote daemon and the network are the parallelism; responses wait
+// in pipe buffers). Batches of 16 bound concurrent ssh/openssl
+// processes.
 fn http_multi(socket: str, reqs: Vec<Req>) -> Vec<Resp> needs { std.sys.Host } {
     let out: Vec<Resp> = []
-    if endpoint_kind(socket) == "ssh" || endpoint_kind(socket) == "unsupported" {
+    if endpoint_kind(socket) == "unsupported" {
         for r in reqs {
             let resp = try { http_req(socket, r.method, r.path)? }
                 catch { _ => Resp { status: 0, body: "" } }
             out.push(resp)
+        }
+        return out
+    }
+    if is_pipe_endpoint(socket) {
+        let i: u64 = 0
+        while i < reqs.len() {
+            let batch_end = if i + 16 < reqs.len() { i + 16 } else { reqs.len() }
+            let children: Vec<Option<std.sys.IoChild>> = []
+            let j = i
+            while j < batch_end {
+                let r = reqs[j]
+                let spawned: Option<std.sys.IoChild> = spawn_pipe(socket)
+                let child_opt: Option<std.sys.IoChild> = match move spawned {
+                    .Some(child) => {
+                        let sent = try {
+                            std.sys.IoChild.write_all(mut child, std.bytes.of_str(build_http_req(r.method, r.path, "")))?
+                            true
+                        } catch { _ => false }
+                        if sent {
+                            .Some(child)
+                        } else {
+                            std.sys.IoChild.abort(move child)
+                            .None
+                        }
+                    }
+                    .None => .None,
+                }
+                children.push(child_opt)
+                j += 1
+            }
+            let k: u64 = 0
+            while k < children.len() {
+                let taken = std.mem.replace(mut children[k], .None)
+                let resp = match move taken {
+                    .Some(child) => read_pipe_resp(socket, move child),
+                    .None => Resp { status: 0, body: "" },
+                }
+                out.push(resp)
+                k += 1
+            }
+            for leftover in move children {
+                match move leftover {
+                    .Some(child) => std.sys.IoChild.abort(move child),
+                    .None => (),
+                }
+            }
+            i = batch_end
         }
         return out
     }
@@ -574,9 +797,7 @@ fn docker_context() -> (str, str) needs { std.sys.Env, std.sys.Fs } {
 // Human-readable notes about discovery inputs Plasma cannot honour
 // (shown by `plasma doctor` instead of silently ignoring them).
 fn tls_requested() -> bool needs { std.sys.Env } {
-    let v = std.sys.Env.var("DOCKER_TLS_VERIFY") ?? ""
-    let certs = std.sys.Env.var("DOCKER_CERT_PATH") ?? ""
-    (v.len() > 0 && v != "0") || certs.len() > 0
+    tls_mode().len() > 0
 }
 
 fn discovery_notes() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
@@ -586,8 +807,10 @@ fn discovery_notes() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
             let (_, _, err) = parse_tcp(dh)
             if err.len() > 0 {
                 notes.push(err)
-            } else if tls_requested() {
-                notes.push("DOCKER_HOST=$dh with DOCKER_TLS_VERIFY/DOCKER_CERT_PATH set: Plasma speaks plain tcp:// only (no TLS client certs yet) and will not silently downgrade — unset TLS for a trusted LAN daemon, or use ssh://user@host (encrypted, no daemon TCP port needed).")
+            } else if tls_mode() == "verify" {
+                notes.push("DOCKER_HOST=$dh with TLS verify: Plasma speaks TLS via the system openssl s_client, certs from ${tls_cert_path()} (ca.pem/cert.pem/key.pem, docker CLI layout), server hostname/IP verified.")
+            } else if tls_mode() == "encrypt" {
+                notes.push("DOCKER_HOST=$dh with DOCKER_TLS (no verify): encrypted with client cert from ${tls_cert_path()}, but the server is NOT verified — prefer DOCKER_TLS_VERIFY=1.")
             } else {
                 notes.push("DOCKER_HOST=$dh: plain-HTTP Docker API — anyone who can reach that port has root-equivalent daemon access. Prefer ssh://user@host on untrusted networks.")
             }
@@ -609,8 +832,10 @@ fn discovery_notes() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
         && !ctx_host.starts_with("ssh://") {
         notes.push("Docker context '$ctx_name' points at $ctx_host, which Plasma cannot speak (unix/tcp/ssh only) — falling back to socket probing.")
     } else if ctx_host.starts_with("tcp://") {
-        if tls_requested() {
-            notes.push("Docker context '$ctx_name' is $ctx_host with DOCKER_TLS_VERIFY/DOCKER_CERT_PATH set: Plasma speaks plain tcp:// only (no TLS client certs yet) and will not silently downgrade — unset TLS for a trusted LAN daemon, or use an ssh:// context.")
+        if tls_mode() == "verify" {
+            notes.push("Docker context '$ctx_name' is $ctx_host with TLS verify: Plasma speaks TLS via the system openssl s_client, certs from ${tls_cert_path()} (ca.pem/cert.pem/key.pem).")
+        } else if tls_mode() == "encrypt" {
+            notes.push("Docker context '$ctx_name' is $ctx_host with DOCKER_TLS (no verify): encrypted, server NOT verified — prefer DOCKER_TLS_VERIFY=1.")
         } else {
             notes.push("Docker context '$ctx_name' is $ctx_host: plain-HTTP Docker API — anyone who can reach that port has root-equivalent daemon access. Prefer an ssh:// context on untrusted networks.")
         }
@@ -640,9 +865,9 @@ fn candidates() -> Vec<Candidate> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("DOCKER_HOST") is .Some(dh) {
         if dh.starts_with("unix://") && dh.len() > 7 {
             push_candidate(mut list, "docker", dh[7..dh.len()].clone(), "DOCKER_HOST")
-        } else if dh.starts_with("tcp://") && !tls_requested() {
-            // plain tcp only; with TLS requested we refuse rather than downgrade
-            push_candidate(mut list, "docker-tcp", dh, "DOCKER_HOST")
+        } else if dh.starts_with("tcp://") {
+            let rt_name = if tls_requested() { "docker-tls" } else { "docker-tcp" }
+            push_candidate(mut list, rt_name, dh, "DOCKER_HOST")
         } else if dh.starts_with("ssh://") {
             push_candidate(mut list, "docker-ssh", dh, "DOCKER_HOST")
         }
@@ -652,8 +877,9 @@ fn candidates() -> Vec<Candidate> needs { std.sys.Env, std.sys.Fs } {
     let (ctx_name, ctx_host) = docker_context()
     if ctx_host.starts_with("unix://") && ctx_host.len() > 7 {
         push_candidate(mut list, "docker", ctx_host[7..ctx_host.len()].clone(), "Docker context '$ctx_name'")
-    } else if ctx_host.starts_with("tcp://") && !tls_requested() {
-        push_candidate(mut list, "docker-tcp", ctx_host, "Docker context '$ctx_name'")
+    } else if ctx_host.starts_with("tcp://") {
+        let rt_name = if tls_requested() { "docker-tls" } else { "docker-tcp" }
+        push_candidate(mut list, rt_name, ctx_host, "Docker context '$ctx_name'")
     } else if ctx_host.starts_with("ssh://") {
         push_candidate(mut list, "docker-ssh", ctx_host, "Docker context '$ctx_name'")
     }

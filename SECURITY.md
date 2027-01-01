@@ -31,17 +31,27 @@ bug: please report it (see Reporting).
     remote host's default Docker socket (a path in the ssh URL is
     refused, not ignored). Exec over ssh uses the same hijack stream
     through the ssh child's stdin/stdout.
-  - **`tcp://host:port`**: plain HTTP to the daemon API. **No TLS,
-    no client certificates.** Anyone who can reach that port has
-    root-equivalent daemon access, and the traffic is unencrypted.
-    Plasma prints this warning in `doctor` whenever a tcp endpoint
-    is in play. If `DOCKER_TLS_VERIFY` or `DOCKER_CERT_PATH` is set,
-    Plasma **refuses** the tcp endpoint rather than silently
-    downgrading your TLS setup to plaintext. Use tcp only on a
-    trusted LAN; use `ssh://` for anything else.
+  - **`tcp://host:port`**: plain HTTP to the daemon API by default —
+    anyone who can reach that port has root-equivalent daemon
+    access, and the traffic is unencrypted; `doctor` warns whenever
+    a plain tcp endpoint is in play. With `DOCKER_TLS_VERIFY=1` and
+    `DOCKER_CERT_PATH` (docker CLI layout: `ca.pem`, `cert.pem`,
+    `key.pem`; default `~/.docker`), Plasma speaks **TLS with client
+    certificates** through the system `openssl s_client` (argv
+    array, no shell; `-verify_return_error`, hostname verification
+    via `-verify_hostname`/`-servername` or `-verify_ip` for IP
+    literals). `DOCKER_TLS=1` without verify encrypts and presents
+    the client cert but does not verify the server (docker `--tls`
+    semantics) — `doctor` warns. `DOCKER_CERT_PATH` alone is treated
+    as verify intent. Plasma implements no TLS itself: Blood 0.0.29
+    has no default TLS backend, so the trust anchor is the same
+    system OpenSSL (LibreSSL on macOS, untested on a real Mac) that
+    the rest of your system uses. Host strings are restricted to a
+    hostname/IP charset before spawn. A wrong CA or hostname
+    mismatch is a hard failure (exit 3), never a plaintext fallback.
   `plasma doctor` prints the endpoint it chose, its kind, every
   candidate it tried, and notes for inputs it cannot honour
-  (`npipe://`, `https://`, TLS-requested tcp, malformed endpoints).
+  (`npipe://`, `https://`, malformed endpoints).
 - **No network listeners, no telemetry, no account, no update
   checks.** The only outbound connections Plasma makes are to the
   endpoint above (and, for `ssh://`, the ssh child you configured).
@@ -49,11 +59,14 @@ bug: please report it (see Reporting).
 - **Files read**: `~/.docker/config.json` and context `meta.json`
   files (discovery only), plus whatever your `ssh` reads for
   `ssh://` endpoints. Plasma writes no files.
-- **Windows is not supported.** Blood 0.0.29 rejects the POSIX
-  `fcntl`/`poll` surface Plasma's exec pump uses when targeting
-  `x86_64-pc-windows-msvc` (CI job `windows-attempt` records the
-  exact error on every push). There is no Windows binary; `npipe://`
-  endpoints are reported by `doctor`, not used.
+- **Native Windows is not supported; WSL2 is.** Blood 0.0.29
+  rejects the POSIX `fcntl`/`poll` surface Plasma's exec pump uses
+  when targeting `x86_64-pc-windows-msvc` (CI job `windows-attempt`
+  records the exact error on every push). There is no Windows
+  binary; `npipe://` endpoints are reported by `doctor`, not used.
+  The Linux binary inside WSL2 is CI-tested on a Windows runner
+  (job `windows-wsl2`); see docs/WSL2.md for the Docker Desktop
+  integration steps and what is/isn't proven.
 
 ## The `:ro` socket-mount myth, and the real read-only route
 
@@ -201,6 +214,38 @@ write tools. Volumes and exec are not reachable via MCP at all.
   Developer ID). Gatekeeper will warn on direct downloads; the
   Homebrew tap and `install.sh` paths avoid quarantine. Verify the
   checksum/attestation either way.
+
+## Threat model (summary)
+
+Assets: the daemon socket (root-equivalent), your TLS client key
+(`key.pem` — Plasma never reads it; only the `openssl` child opens
+it, by path), container logs/env shown on screen, and the integrity
+of reclaim (deleting the wrong thing).
+
+Attackers considered: (1) a hostile or compromised daemon / MITM on
+a tcp endpoint returning crafted responses; (2) a hostile MCP
+client (prompt-injected agent) trying to turn read tools into
+writes; (3) hostile container metadata (names, labels, log lines)
+rendered in your terminal; (4) a tampered binary or build.
+
+Mitigations, each covered by tests in CI: daemon/MCP/endpoint
+parsers are fuzzed with seeded mutations on every push
+(`tests/fuzz_parsers.py` — no trap, no hang, stdout JSON stays
+valid) on top of the malformed-daemon adversarial suite; MCP writes
+require a real JSON `true` confirm, volumes are never deleted and
+exec is never exposed via MCP; endpoint strings are charset-validated
+before any spawn (ssh/openssl option injection), children are
+exec'd with argv arrays and fixed arguments, never a shell; TLS
+verify mode fails closed on CA/hostname mismatch; reclaim shows a
+byte-exact dry-run first and volumes need a typed confirmation;
+release binaries carry build-provenance attestations and CI verifies
+reproducible builds (two clean builds, identical SHA-256).
+
+Out of scope, plainly: a compromised host/daemon itself (socket
+access is already root), the security of your ssh/openssl
+installation and config, and Blood compiler bugs (pre-alpha —
+pinned version + reproducible builds bound, but do not eliminate,
+that risk; see the README honesty box for the stall contingency).
 
 ## Reporting
 

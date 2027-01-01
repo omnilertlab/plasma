@@ -375,14 +375,15 @@ fn exec_pump(
 }
 
 
-// ---- exec over ssh:// ----
+// ---- exec over pipe endpoints (ssh://, TLS tcp://) ----
 //
 // Same hijack protocol, but the stream is the stdin/stdout of a
-// system-ssh child running `docker system dial-stdio` remotely.
+// child process (system ssh running `docker system dial-stdio`
+// remotely, or openssl s_client for TLS).
 // Stdin is drained nonblocking between timed stdout reads; resize
 // goes over a separate ssh connection (exec_resize -> http_req).
 
-fn exec_pump_ssh(
+fn exec_pump_pipe(
     socket: str,
     exec_id: str,
     move child: std.sys.IoChild,
@@ -493,7 +494,7 @@ fn exec_pump_ssh(
     PumpResult { captured: captured.into_str_lossy() }
 }
 
-fn run_exec_ssh(
+fn run_exec_pipe(
     socket: str,
     key: str,
     cmd: Vec<str>,
@@ -504,9 +505,9 @@ fn run_exec_ssh(
     if err.len() > 0 {
         return (1, "", err)
     }
-    let child = match spawn_ssh(socket) {
+    let child = match spawn_pipe(socket) {
         .Some(c) => c,
-        .None => return (1, "", "could not spawn system ssh for exec (is OpenSSH installed and on PATH?)"),
+        .None => return (1, "", pipe_spawn_hint(socket)),
     }
     let body = "{\"Detach\":false,\"Tty\":$tty}"
     let req = "POST /exec/${url_escape(exec_id, false)}/start HTTP/1.1\r\nHost: docker\r\nUser-Agent: plasma/$VERSION\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body"
@@ -516,7 +517,7 @@ fn run_exec_ssh(
     } catch { _ => false }
     if !sent {
         std.sys.IoChild.abort(move child)
-        return (1, "", "ssh exec start failed while sending (check `ssh <host> docker version` works non-interactively)")
+        return (1, "", "exec start over ${pipe_label(socket)} failed while sending (${pipe_fail_hint(socket)})")
     }
     // Read response headers; bytes after \r\n\r\n are stream data.
     let buf = std.bytes.Bytes.new()
@@ -548,7 +549,7 @@ fn run_exec_ssh(
     if status != 101 && status != 200 {
         let text = bytes_lossy(buf.view_of().to_vec())
         std.sys.IoChild.abort(move child)
-        return (1, "", "exec start over ssh failed (HTTP $status): ${trunc(text, 300)}")
+        return (1, "", "exec start over ${pipe_label(socket)} failed (HTTP $status): ${trunc(text, 300)}")
     }
     let raw = buf.view_of().to_vec()
     let leftover: Vec<u8> = []
@@ -561,7 +562,7 @@ fn run_exec_ssh(
         let (rows, cols) = term_size()
         exec_resize(socket, exec_id, rows, cols)
     }
-    let result = exec_pump_ssh(socket, exec_id, move child, leftover, tty, capture)
+    let result = exec_pump_pipe(socket, exec_id, move child, leftover, tty, capture)
     let code = exec_exit_code(socket, exec_id)
     (code, result.captured, "")
 }
@@ -574,8 +575,8 @@ fn run_exec(
     tty: bool,
     capture: bool,
 ) -> (i64, str, str) needs { std.sys.Host, std.os.Libc, TermSys, std.tasks.Tasks } {
-    if endpoint_kind(socket) == "ssh" {
-        return run_exec_ssh(socket, key, cmd, tty, capture)
+    if is_pipe_endpoint(socket) {
+        return run_exec_pipe(socket, key, cmd, tty, capture)
     }
     if endpoint_kind(socket) == "unsupported" {
         return (1, "", "unsupported endpoint '$socket'")

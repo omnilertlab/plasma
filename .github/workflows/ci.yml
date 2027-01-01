@@ -241,7 +241,7 @@ jobs:
           set -o pipefail
           python3 - <<'PY' | tee ps-latency.txt
           import json, statistics, subprocess, time
-          def timed(args, n=7):
+          def timed(args, n=15):
               ts = []
               for _ in range(n):
                   t0 = time.perf_counter()
@@ -250,9 +250,10 @@ jobs:
                   assert out.returncode == 0, out.stderr
               return statistics.median(ts), ts, out.stdout
           med, ts, out = timed(["ps", "--json"])
+          p95 = sorted(ts)[int(0.95 * len(ts)) - 1]
           d = json.loads(out)
           running = [c for c in d["containers"] if c["state"] == "running"]
-          print(f"ps full median {med:.0f} ms (runs {[round(t) for t in ts]}) containers={len(d['containers'])} running={len(running)} cpu_known={sum(1 for c in running if c['cpu_known'])}/{len(running)}")
+          print(f"ps full median {med:.0f} ms p95 {p95:.0f} ms (runs {[round(t) for t in ts]}) containers={len(d['containers'])} running={len(running)} cpu_known={sum(1 for c in running if c['cpu_known'])}/{len(running)}")
           med_fast, ts_fast, out_fast = timed(["ps", "--fast", "--json"])
           print(f"ps --fast median {med_fast:.0f} ms (runs {[round(t) for t in ts_fast]})")
           med_doc, ts_doc, _ = timed(["doctor"])
@@ -262,6 +263,7 @@ jobs:
           assert len(running) >= 20
           assert med_fast < 500, f"ps --fast median {med_fast:.0f} ms >= 500 ms target"
           assert med < 500, f"ps full median {med:.0f} ms >= 500 ms target"
+          assert p95 < 1000, f"ps full p95 {p95:.0f} ms >= 1000 ms target"
           print("ps latency target met: full and --fast medians < 500 ms at 20+ containers")
           PY
       - uses: actions/upload-artifact@v4
@@ -399,3 +401,155 @@ jobs:
         with:
           name: windows-build-log
           path: windows-build.log
+
+  fuzz:
+    name: Parser fuzzing (daemon responses, MCP input, endpoints)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build + bounded seeded fuzz (no trap, no hang, valid JSON)
+        env:
+          BLOOD_CPU: generic
+          FUZZ_CASES: "150"
+        run: |
+          blood build --release --opt=z --lto=full -o plasma
+          python3 tests/fuzz_parsers.py ./plasma | tee fuzz.txt
+          cat fuzz.txt >> "$GITHUB_STEP_SUMMARY"
+
+  reproducible:
+    name: Reproducible build (build twice, compare hashes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build in two clean directories and compare SHA-256
+        env:
+          BLOOD_CPU: generic
+        run: |
+          cp -r . /tmp/repro-a && cp -r . /tmp/repro-b
+          (cd /tmp/repro-a && blood build --release --opt=z --lto=full -o plasma)
+          (cd /tmp/repro-b && blood build --release --opt=z --lto=full -o plasma)
+          sha256sum /tmp/repro-a/plasma /tmp/repro-b/plasma | tee reproducible.txt
+          A=$(sha256sum /tmp/repro-a/plasma | cut -d' ' -f1)
+          B=$(sha256sum /tmp/repro-b/plasma | cut -d' ' -f1)
+          ls -l /tmp/repro-a/plasma
+          if [ "$A" = "$B" ]; then
+            echo "REPRODUCIBLE: identical SHA-256 $A" | tee -a reproducible.txt
+          else
+            echo "NOT REPRODUCIBLE: $A != $B" | tee -a reproducible.txt
+            exit 1
+          fi
+          cat reproducible.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reproducible-build
+          path: reproducible.txt
+
+  bench-scale:
+    name: Scale benchmark (120 real containers, p95 latency)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build
+        env:
+          BLOOD_CPU: generic
+        run: blood build --release --opt=z --lto=full -o plasma
+      - name: Start 120 real containers, measure ps/doctor/stacks latency
+        run: |
+          docker pull -q alpine:3.20
+          for i in $(seq 1 120); do docker run -d --name "scale-$i" --label com.docker.compose.project=scale --label com.docker.compose.service=sleep alpine:3.20 sleep 900 >/dev/null; done
+          echo "running: $(docker ps -q | wc -l)"
+          set -o pipefail
+          python3 - <<'PY' | tee bench-scale.txt
+          import json, statistics, subprocess, time
+          def timed(args, n=15):
+              ts = []
+              for _ in range(n):
+                  t0 = time.perf_counter()
+                  out = subprocess.run(["./plasma"] + args, capture_output=True, text=True, timeout=120)
+                  ts.append((time.perf_counter() - t0) * 1000)
+                  assert out.returncode == 0, out.stderr
+              ts_sorted = sorted(ts)
+              return statistics.median(ts), ts_sorted[int(0.95 * len(ts)) - 1], ts, out.stdout
+          med, p95, ts, out = timed(["ps", "--json"])
+          d = json.loads(out)
+          running = [c for c in d["containers"] if c["state"] == "running"]
+          print(f"120 containers ps full: median {med:.0f} ms p95 {p95:.0f} ms runs {[round(t) for t in ts]} running={len(running)} cpu_known={sum(1 for c in running if c['cpu_known'])}/{len(running)}")
+          med_f, p95_f, ts_f, _ = timed(["ps", "--fast", "--json"])
+          print(f"120 containers ps --fast: median {med_f:.0f} ms p95 {p95_f:.0f} ms runs {[round(t) for t in ts_f]}")
+          med_d, p95_d, _, _ = timed(["doctor"])
+          print(f"120 containers doctor: median {med_d:.0f} ms p95 {p95_d:.0f} ms")
+          med_s, p95_s, _, out_s = timed(["stacks", "--json"])
+          st = [x for x in json.loads(out_s)["stacks"] if x["project"] == "scale"][0]
+          print(f"120 containers stacks: median {med_s:.0f} ms p95 {p95_s:.0f} ms stack_running={st['running']}")
+          assert len(running) >= 120, len(running)
+          assert st["running"] >= 120, st
+          assert p95 < 5000, f"ps full p95 {p95:.0f} ms at 120 containers >= 5000 ms bound"
+          assert p95_f < 5000, f"ps --fast p95 {p95_f:.0f} ms at 120 containers >= 5000 ms bound"
+          print("scale bound met: ps p95 < 5 s at 120 real containers (numbers above are the claim)")
+          PY
+          cat bench-scale.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-scale
+          path: bench-scale.txt
+
+  windows-wsl2:
+    # Native Windows remains blocked upstream (Blood 0.0.29 rejects
+    # the POSIX poll/fcntl surface on windows-msvc; see
+    # windows-attempt). The supported Windows path is WSL2: the
+    # Linux binary inside a WSL2 distro, talking to Docker Desktop's
+    # WSL integration socket (or a daemon inside the distro). This
+    # job proves the binary runs and works inside real WSL2 on a
+    # Windows runner, against the fake daemon over a Unix socket in
+    # the distro. Docker Desktop itself is not on the runner, so
+    # the Desktop-integration socket path is documented, not
+    # CI-proven — docs/WSL2.md says exactly that.
+    name: Windows via WSL2 (Linux binary inside WSL2 distro)
+    runs-on: windows-latest
+    needs: build
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: plasma-linux-x86_64
+          path: dist
+      - uses: Vampire/setup-wsl@v4
+        with:
+          distribution: Ubuntu-24.04
+      - name: Plasma inside WSL2 (version, doctor, ps, exec vs fake daemon)
+        shell: wsl-bash {0}
+        run: |
+          set -e
+          uname -a
+          grep -i microsoft /proc/version && echo "confirmed: WSL2 kernel"
+          cp dist/plasma /tmp/plasma && chmod +x /tmp/plasma
+          ls -l /tmp/plasma
+          /tmp/plasma version
+          python3 tests/fake-docker.py /tmp/plasma-wsl.sock >/dev/null 2>&1 &
+          for i in $(seq 1 20); do [ -S /tmp/plasma-wsl.sock ] && break; sleep 0.3; done
+          PLASMA_SOCKET=/tmp/plasma-wsl.sock /tmp/plasma doctor
+          PLASMA_SOCKET=/tmp/plasma-wsl.sock /tmp/plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); names=[c['name'] for c in d['containers']]; print('wsl2 containers:', names); assert 'shop-web' in names"
+          PLASMA_SOCKET=/tmp/plasma-wsl.sock /tmp/plasma exec shop-web echo hello-from-wsl2
+          PLASMA_SOCKET=/tmp/plasma-wsl.sock /tmp/plasma stacks
+          echo "WSL2 path verified: Linux binary + Unix socket inside the distro"

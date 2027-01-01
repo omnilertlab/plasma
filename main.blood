@@ -3,12 +3,13 @@ namespace plasma
 // Plasma — Docker Desktop, minus the desktop.
 // A tiny native dashboard for Docker / Podman / Colima / OrbStack.
 // Talks HTTP/1.1 to the runtime endpoint: a local Unix socket by
-// default, plain tcp:// (no TLS client certs — trusted LAN only), or
-// ssh:// via the system ssh + `docker system dial-stdio`. No account,
+// default, tcp:// (plain on trusted LANs; TLS client certs via the
+// system openssl s_client when DOCKER_TLS_VERIFY/DOCKER_CERT_PATH
+// are set), or ssh:// via the system ssh + `docker system dial-stdio`. No account,
 // no telemetry, no shelling out to the docker CLI.
 // Written in Blood (pinned 0.0.29, early pre-alpha upstream).
 
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 
 
 // ---------- main ----------
@@ -254,6 +255,9 @@ test "tui draw renders dashboard lines" {
         pending_reclaim: false,
         mem_hist: [100, 200],
         exec_key: "",
+        events_live: false,
+        events_dirty: false,
+        ticks_since_refresh: 0,
         search_mode: false,
         search_text: "",
         log_key: "",

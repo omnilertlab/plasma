@@ -1,6 +1,6 @@
 Package {
     name: "plasma"
-    version: "0.4.0"
+    version: "0.5.0"
     entry: "plasma.main"
     toolchain: "0.0.29"
     ffi: Ffi { symbols: ["tcgetattr", "tcsetattr", "cfmakeraw", "ioctl"] }
