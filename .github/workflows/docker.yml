@@ -1,0 +1,86 @@
+name: Container image (GHCR)
+
+# Publishes ghcr.io/omnilertlab/plasma (multi-arch, FROM scratch) on
+# every push to main (latest + sha) and every release tag (version).
+# Trial without installing: 
+#   docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
+#       ghcr.io/omnilertlab/plasma doctor
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/omnilertlab/plasma
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=sha,format=short
+      - name: Build and push (linux/amd64 + linux/arm64)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: true
+          sbom: true
+      - name: Attest image provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/omnilertlab/plasma
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Verify published image (version + doctor via ro socket)
+        run: |
+          docker run --rm ghcr.io/omnilertlab/plasma@${{ steps.build.outputs.digest }} version
+          docker run -d --name plasma-ghcr-web nginx:alpine
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            ghcr.io/omnilertlab/plasma@${{ steps.build.outputs.digest }} doctor
+
+  mcp-registry:
+    name: Publish to Official MCP Registry (release tags)
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install mcp-publisher
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" -o /tmp/mcp-publisher.tar.gz
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
+          /tmp/mcp-publisher --help | head -5
+      - name: Validate + publish server.json (GitHub OIDC)
+        run: |
+          /tmp/mcp-publisher validate || true
+          /tmp/mcp-publisher login github-oidc
+          /tmp/mcp-publisher publish

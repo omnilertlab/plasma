@@ -1,0 +1,9 @@
+.git
+.github
+assets
+site
+docs
+tests
+scripts
+plasma
+*.md

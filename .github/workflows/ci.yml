@@ -49,7 +49,10 @@ jobs:
           ./plasma version
 
       - name: Integration tests vs fake Docker
-        run: bash tests/run-tests.sh ./plasma
+        run: |
+          bash tests/run-tests.sh ./plasma
+          bash tests/test-discovery.sh ./plasma
+          bash tests/test-adversarial.sh ./plasma
 
       - name: Real-daemon test (Linux runner, real Docker)
         if: runner.os == 'Linux'
@@ -62,6 +65,14 @@ jobs:
           ./plasma ports
           ./plasma why plasma-ci-oom || true
           ./plasma reclaim --dry-run
+          ./plasma inspect plasma-ci-web
+          ./plasma inspect plasma-ci-web --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['running'] and d['image'], d"
+          ./plasma logs --grep nginx plasma-ci-web || ./plasma logs plasma-ci-web
+          ./plasma exec plasma-ci-web echo hello-from-real-exec
+          ./plasma exec plasma-ci-web sh -c 'exit 7' && exit 1 || [ $? -eq 7 ]
+          printf 'echo in-real-shell\nexit 5\n' | ./plasma exec plasma-ci-web || [ $? -eq 5 ]
+          printf 'piped\n' | ./plasma exec plasma-ci-web cat
+          if ./plasma exec plasma-ci-oom echo nope; then echo 'exec into stopped container must fail'; exit 1; fi
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | timeout 5 ./plasma mcp | head -c 500; echo
 
       - name: Upload binary
@@ -105,6 +116,9 @@ jobs:
           PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); names=[c.get('name','') for c in d['containers']]; print('podman containers:', names); assert any('plasma-podman-web' in n for n in names), names"
           PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma ports
           PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma reclaim --dry-run
+          PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma inspect plasma-podman-web
+          PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma exec plasma-podman-web echo hello-from-podman-exec
+          printf 'echo in-podman-shell\nexit\n' | PLASMA_SOCKET="$XDG_RUNTIME_DIR/podman/podman.sock" ./plasma exec plasma-podman-web
           echo "== auto-detect (Docker socket temporarily moved aside) =="
           sudo mv /var/run/docker.sock /tmp/docker.sock.ci-bak
           trap 'sudo mv /tmp/docker.sock.ci-bak /var/run/docker.sock' EXIT
@@ -139,3 +153,97 @@ jobs:
         with:
           name: plasma-macos-x86_64
           path: plasma-macos-x86_64
+
+  docker-image:
+    name: Container image (Dockerfile, FROM scratch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image from source (Blood pinned by SHA-256)
+        run: |
+          docker build -t plasma:ci .
+          docker images plasma:ci
+          docker run --rm plasma:ci version
+      - name: Trial via read-only socket mount (the README one-liner)
+        run: |
+          docker run -d --name plasma-img-web nginx:alpine
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci doctor
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci ps --json | python3 -c "import json,sys; d=json.load(sys.stdin); names=[c['name'] for c in d['containers']]; print(names); assert 'plasma-img-web' in names"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci exec plasma-img-web echo exec-from-image-works
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro plasma:ci reclaim --dry-run
+
+  bench-real:
+    name: Real-daemon benchmark vs lazydocker (20 containers, 60s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build Plasma + fetch lazydocker v0.25.2 (checksum-verified)
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build --release --opt=z --lto=full -o plasma
+          curl -fsSL -o /tmp/lz.tar.gz https://github.com/jesseduffield/lazydocker/releases/download/v0.25.2/lazydocker_0.25.2_Linux_x86_64.tar.gz
+          curl -fsSL -o /tmp/lz-checksums.txt https://github.com/jesseduffield/lazydocker/releases/download/v0.25.2/checksums.txt
+          cd /tmp && grep 'lazydocker_0.25.2_Linux_x86_64.tar.gz' lz-checksums.txt | sed 's|lazydocker_0.25.2_Linux_x86_64.tar.gz|lz.tar.gz|' | sha256sum -c -
+          tar -xzf /tmp/lz.tar.gz -C /tmp lazydocker
+          /tmp/lazydocker --version
+      - name: Start 20 real containers, benchmark both TUIs for 60s each
+        run: |
+          docker pull -q alpine:3.20 nginx:alpine
+          for i in $(seq 1 16); do docker run -d --name "bench-sleep-$i" alpine:3.20 sleep 600 >/dev/null; done
+          for i in 1 2 3 4; do docker run -d --name "bench-web-$i" nginx:alpine >/dev/null; done
+          docker ps --format '{{.Names}}' | wc -l
+          PLASMA_BIN=./plasma LAZYDOCKER_BIN=/tmp/lazydocker BENCH_SECONDS=60 \
+            python3 scripts/bench-real.py | tee bench-real.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-real
+          path: bench-real.txt
+
+  record:
+    name: Interactive TUI + MCP recording (real Docker, PTY)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.29 (pinned)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.29 --root "$HOME/.blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build + arrange real containers (incl. OOM-killed)
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build --release --opt=z --lto=full -o plasma
+          docker run -d --name plasma-ci-web -p 18080:80 nginx:alpine
+          docker run -d --name plasma-ci-cache redis:alpine || docker run -d --name plasma-ci-cache alpine:3.20 sleep 600
+          docker run --name plasma-ci-oom -m 32m python:3-alpine python3 -c 'x=bytearray(200*1024*1024); print(len(x))' || true
+          docker ps -a --format '{{.Names}} {{.Status}}'
+      - name: Record TUI journey + MCP confirm gate (asciinema casts)
+        run: |
+          export PLASMA_DEMO_SOURCE="real Docker daemon · GitHub Actions ubuntu-24.04 · $(date -u +%F)"
+          python3 scripts/record-tui.py ./plasma assets/tui-demo.cast
+          python3 scripts/record-mcp.py ./plasma assets/mcp-demo.cast plasma-ci-cache
+          ls -lh assets/*.cast
+      - name: Render GIFs with agg v1.9.0
+        run: |
+          curl -fsSL -o /tmp/agg https://github.com/asciinema/agg/releases/download/v1.9.0/agg-x86_64-unknown-linux-gnu
+          chmod +x /tmp/agg
+          /tmp/agg --cols 110 --rows 36 assets/tui-demo.cast assets/tui-demo.gif
+          /tmp/agg --cols 110 --rows 36 assets/mcp-demo.cast assets/mcp-demo.gif
+          ls -lh assets/*.gif
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plasma-recordings
+          path: |
+            assets/tui-demo.cast
+            assets/tui-demo.gif
+            assets/mcp-demo.cast
+            assets/mcp-demo.gif

@@ -97,6 +97,25 @@ fn tui_selected(s: TuiState) -> str {
     }
 }
 
+
+// Re-filter the log view live as the user types (Enter is consumed by
+// the TUI button-focus system, so search must not depend on it).
+fn tui_apply_search(mut s: TuiState) needs { std.sys.Host } {
+    let key = s.log_key.clone()
+    let needle = s.search_text.clone()
+    let text = fetch_logs(s.socket, key, 200)
+    let shown = filter_lines(text, needle)
+    s.lines = ["LOGS $key matching '$needle' (of last 200)"]
+    if shown.len() == 0 {
+        s.lines.push("(no lines match)")
+    }
+    for line in shown.lines() {
+        s.lines.push(line.clone())
+    }
+    s.mode = "logs"
+    s.status = "/${s.search_text}▌  filtering live — Esc when done"
+}
+
 fn tui_handle(mut s: TuiState, msg: Msg) needs { std.sys.Host } {
     match msg {
         .Refresh => {
@@ -292,52 +311,33 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
         },
         { mut s, ev, _ =>
             if s.search_mode {
-                if tui.matches_chord(tui.chord(27, 0), ev) {
+                let code: u32 = match ev {
+                    .Key { code, .. } => code,
+                    _ => 0,
+                }
+                if code == 27 || code == terminal.KEY_ESCAPE {
                     s.search_mode = false
-                    s.status = "search cancelled — b back, q quit"
+                    s.status = "logs ${s.log_key} /${s.search_text} — / search again, b back, q quit"
                     .Redraw
-                } else if tui.matches_chord(tui.chord(13, 0), ev)
-                    || tui.matches_chord(tui.chord(10, 0), ev) {
+                } else if code == 13 || code == 10 || code == terminal.KEY_ENTER {
                     s.search_mode = false
-                    let key = s.log_key.clone()
-                    let needle = s.search_text.clone()
-                    let text = fetch_logs(s.socket, key, 200)
-                    let shown = filter_lines(text, needle)
-                    s.lines = ["LOGS $key matching '$needle' (of last 200)"]
-                    if shown.len() == 0 {
-                        s.lines.push("(no lines match)")
-                    }
-                    for line in shown.lines() {
-                        s.lines.push(line.clone())
-                    }
-                    s.mode = "logs"
-                    s.status = "logs $key /$needle — / search again, b back, q quit"
+                    tui_apply_search(mut s)
+                    s.status = "logs ${s.log_key} /${s.search_text} — / search again, b back, q quit"
                     .Redraw
-                } else if tui.matches_chord(tui.chord(127, 0), ev)
-                    || tui.matches_chord(tui.chord(8, 0), ev) {
+                } else if code == 127 || code == 8 || code == terminal.KEY_BACKSPACE {
                     if s.search_text.len() > 0 {
                         s.search_text = s.search_text[0..s.search_text.len() - 1].clone()
                     }
-                    s.status = "/${s.search_text}▌  (Enter filters logs, Esc cancels)"
+                    tui_apply_search(mut s)
+                    .Redraw
+                } else if code >= 32 && code < 127 {
+                    let b = std.bytes.Bytes.new()
+                    b.push_scalar(code)
+                    s.search_text.push(b.into_str_lossy())
+                    tui_apply_search(mut s)
                     .Redraw
                 } else {
-                    let typed = ""
-                    let code: u32 = 32
-                    while code < 127 {
-                        if tui.matches_chord(tui.chord(code, 0), ev) {
-                            let b = std.bytes.Bytes.new()
-                            b.push_scalar(code)
-                            typed = b.into_str_lossy()
-                        }
-                        code += 1
-                    }
-                    if typed.len() > 0 {
-                        s.search_text.push(typed.clone())
-                        s.status = "/${s.search_text}▌  (Enter filters logs, Esc cancels)"
-                        .Redraw
-                    } else {
-                        .None
-                    }
+                    .None
                 }
             } else if tui.matches_chord(tui.chord('q', 0), ev) {
                 .Quit
@@ -399,7 +399,7 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
                 }
                 s.search_mode = true
                 s.search_text = ""
-                s.status = "/▌  type to filter logs, Enter applies, Esc cancels"
+                s.status = "/▌  type to filter logs live, Esc when done"
                 .Redraw
             } else {
                 .None
