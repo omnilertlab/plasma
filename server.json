@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "description": "Container cost, compose stacks, disk reclaim preview and OOM diagnostics for Docker/Podman (local, tcp, ssh). Confirm-gated writes.",
+  "description": "Container cost, compose stacks, reclaim preview, OOM diagnostics. Confirm-gated writes.",
   "name": "io.github.omnilertlab/plasma",
   "packages": [
     {
