@@ -43,7 +43,7 @@ SCRIPT = [
     (1.2, b"e", "exec shell in selected container"),
     (2.2, b"echo hello-from-inside\r", "inside the container"),
     (1.6, b"exit\r", "leave shell, TUI returns"),
-    (2.0, b"q", "quit"),
+    (6.0, b"q", "quit (TUI re-entry refetches snapshot first)"),
 ]
 
 def main():
@@ -87,7 +87,7 @@ def main():
                 break
     drain(1.0)
     try:
-        rc = proc.wait(timeout=5)
+        rc = proc.wait(timeout=15)
     except subprocess.TimeoutExpired:
         proc.kill()
         rc = proc.wait()

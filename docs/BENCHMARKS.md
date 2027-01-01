@@ -99,3 +99,37 @@ Caveats, plainly:
   and MCP. If you want lazydocker's feature set, use lazydocker — it
   costs ~18–20 MB RAM, which is fine on most machines.
 - RSS figures are the dashboard process only, same caveat as above.
+
+## Real-daemon benchmark (CI, 1 Jan 2027, v0.3.0)
+
+The fixture numbers above isolate the dashboard process; this section
+is the same comparison against a **real Docker daemon**. Method:
+GitHub Actions `ubuntu-24.04` runner, Docker 29.4.2, **20 real running
+containers** (16× `alpine:3.20 sleep`, 4× `nginx:alpine`), each TUI in
+a PTY for a **60 s window**, RSS sampled every 5 s from
+`/proc/<pid>/status`, CPU from `/proc/<pid>/stat`. Script:
+`scripts/bench-real.py` (refuses to run with <10 running containers);
+CI job `bench-real` in `.github/workflows/ci.yml`, re-run on every
+push. lazydocker v0.25.2 tarball verified against its release
+`checksums.txt` in the same job.
+
+| Metric | Plasma 0.3.0 | lazydocker 0.25.2 |
+|---|---|---|
+| Binary size | **980,328 B** | **12,853,432 B** (13.1×) |
+| Cold start (`version`, median of 30) | **0.72 ms** | **29.94 ms** |
+| TUI RSS median (60 s, 20 containers) | **2,784 KiB** | **24,956 KiB** (9.0×) |
+| TUI RSS max | **3,592 KiB** | **26,376 KiB** |
+| TUI CPU over 60 s | **0.0 s** | **0.96 s** |
+
+Caveats, plainly:
+
+- GitHub-hosted runner, not a desktop; absolute numbers will differ
+  on your machine, ratios are the point.
+- Dashboard process only — the daemon's own CPU/RAM is excluded for
+  both, and lazydocker does more (compose views, layers, mouse UI).
+- Plasma's snapshot against a real daemon is not instant: `doctor`/
+  `ps` took ~3.4–4.0 s end-to-end on the CI runner with 3 containers,
+  because per-container stats (`stream=false`, ~1 s sample each) are
+  fetched sequentially. The TUI therefore auto-refreshes every 5 s
+  and navigation never refetches. Parallelising stats is future work;
+  the 0.72 ms cold start is process start, not daemon round-trips.
