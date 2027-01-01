@@ -12,11 +12,11 @@
 # else. Mounting the Docker socket is root-equivalent on the host —
 # read SECURITY.md before you do it with anyone's image, including ours.
 
-FROM debian:bookworm-slim AS builder
+FROM debian:trixie-slim AS builder
 ARG TARGETARCH
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
-      curl ca-certificates gcc libc6-dev musl-tools musl-dev git \
+      curl ca-certificates clang lld libc6-dev musl-tools musl-dev git \
  && rm -rf /var/lib/apt/lists/*
 
 # Blood 0.0.29, pinned by SHA-256 per architecture.

@@ -353,6 +353,16 @@ fn run_tui(o: Opts) -> TuiOutcome needs { std.sys.Host, std.os.Libc, std.os.Exit
                 }
                 tui_refresh(mut s)
                 .Redraw
+            } else if tui.matches_chord(tui.chord('g', 0), ev) {
+                s.sel = 0
+                tui_refresh(mut s)
+                .Redraw
+            } else if tui.matches_chord(tui.chord('G', 0), ev) {
+                if s.names.len() > 0 {
+                    s.sel = s.names.len() - 1
+                }
+                tui_refresh(mut s)
+                .Redraw
             } else if tui.matches_chord(tui.chord('r', 0), ev) {
                 tui_handle(mut s, .Back)
                 .Redraw

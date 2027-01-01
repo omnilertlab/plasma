@@ -195,7 +195,7 @@ jobs:
           /tmp/lazydocker --version
       - name: Start 20 real containers, benchmark both TUIs for 60s each
         run: |
-          docker pull -q alpine:3.20 nginx:alpine
+          docker pull -q alpine:3.20 && docker pull -q nginx:alpine
           for i in $(seq 1 16); do docker run -d --name "bench-sleep-$i" alpine:3.20 sleep 600 >/dev/null; done
           for i in 1 2 3 4; do docker run -d --name "bench-web-$i" nginx:alpine >/dev/null; done
           docker ps --format '{{.Names}}' | wc -l
