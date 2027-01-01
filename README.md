@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="assets/readme-hero.png" alt="Plasma — a sub-1MB container TUI and safe MCP server" width="720">
+<img src="assets/readme-hero.png" alt="Plasma — a ~1MB container TUI and safe MCP server" width="720">
 
-**A sub-1MB container TUI + safe MCP server: disk reclaim,
+**A ~1MB container TUI + safe MCP server: disk reclaim,
 OOM crash diagnostics and port maps.**
 
-A **sub-1MB** native dashboard for every container on your machine —
+A **~1MB** native dashboard (0.98 MB Linux x86_64, 0.89 MB Linux arm64, 0.90 MB macOS arm64, 1.05 MB Intel Mac — v0.3.0 release assets) for every container on your machine —
 Docker and Podman verified against real daemons in CI — including
 interactive `exec`; Colima and OrbStack sockets and Docker contexts
 auto-detected but **experimental on real Macs (see Honesty box)**. See what each container costs you in

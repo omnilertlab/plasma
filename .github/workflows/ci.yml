@@ -250,3 +250,15 @@ jobs:
             assets/tui-demo.gif
             assets/mcp-demo.cast
             assets/mcp-demo.gif
+
+  nix:
+    name: Nix flake (release binary, hash-pinned)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - name: Build flake package and run it
+        run: |
+          nix build .#default --print-build-logs
+          ./result/bin/plasma version
+          nix run . -- version

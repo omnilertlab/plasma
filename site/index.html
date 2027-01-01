@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Plasma — sub-1MB container TUI + safe MCP server</title>
-<meta name="description" content="A container dashboard in a single sub-1MB binary: exec, inspect, disk reclaim preview, OOM diagnostics, safe MCP server.">
-<meta property="og:title" content="Plasma — sub-1MB container TUI + safe MCP server">
+<title>Plasma — ~1MB container TUI + safe MCP server</title>
+<meta name="description" content="A container dashboard in a single ~1MB binary: exec, inspect, disk reclaim preview, OOM diagnostics, safe MCP server.">
+<meta property="og:title" content="Plasma — ~1MB container TUI + safe MCP server">
 <meta property="og:image" content="og-card.png">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="stylesheet" href="vendor/asciinema-player.css">
@@ -58,8 +58,8 @@ padding:10px 18px;border-radius:12px 12px 0 0;font:600 15px inherit;cursor:point
 </header>
 
 <div class="hero">
-  <h1>Your containers,<br><span class="grad">in under 1 MB.</span></h1>
-  <p class="sub">Plasma is a container dashboard in a single sub-1MB binary:
+  <h1>Your containers,<br><span class="grad">in about 1 MB.</span></h1>
+  <p class="sub">Plasma is a container dashboard in a single ~1MB binary:
   exec shell, inspect, disk-reclaim preview, plain-English OOM diagnostics,
   and a confirm-gated MCP server for your AI agent. No Electron, no account,
   no telemetry. Works with the Docker or Podman you already run (both verified
@@ -77,7 +77,7 @@ padding:10px 18px;border-radius:12px 12px 0 0;font:600 15px inherit;cursor:point
 </div>
 
 <div class="stats">
-  <div class="stat"><b>&lt;1 MB</b><span>single binary</span></div>
+  <div class="stat"><b>~1 MB</b><span>single binary</span></div>
   <div class="stat"><b>~3 MB</b><span>idle memory</span></div>
   <div class="stat"><b>~1.2 ms</b><span>cold start</span></div>
 </div>
@@ -157,7 +157,7 @@ truncated for legibility, marked in the recording.</p></div>
 <section id="compare"><h2>Plasma vs lazydocker</h2>
 <table>
 <tr><th></th><th>Plasma</th><th>lazydocker</th></tr>
-<tr><td>Binary size</td><td class="yes">&lt;1 MB</td><td>12.85 MB</td></tr>
+<tr><td>Binary size</td><td class="yes">~0.98 MB</td><td>12.85 MB</td></tr>
 <tr><td>Idle RAM (TUI)</td><td class="yes">~3 MB</td><td>~18–20 MB</td></tr>
 <tr><td>Cold start</td><td class="yes">~1.2 ms</td><td>41–46 ms</td></tr>
 <tr><td>Exec shell / inspect / log search</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
