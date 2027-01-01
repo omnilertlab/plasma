@@ -1,200 +1,356 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Plasma — ~1MB container TUI + safe MCP server</title>
-<meta name="description" content="A container dashboard in a single ~1MB binary: exec, inspect, disk reclaim preview, OOM diagnostics, safe MCP server.">
-<meta property="og:title" content="Plasma — ~1MB container TUI + safe MCP server">
+<title>PLASMA(1) — ~1MB container TUI + safe MCP server</title>
+<meta name="description" content="A container dashboard in a single ~1MB binary: exec, inspect, disk reclaim preview, OOM diagnostics, confirm-gated MCP server. No Electron, no account, no telemetry.">
+<meta property="og:title" content="PLASMA(1) — ~1MB container TUI + safe MCP server">
+<meta property="og:description" content="Your containers, in 0.98 MB. Docker/Podman dashboard + confirm-gated MCP server for your AI agent.">
 <meta property="og:image" content="og-card.png">
-<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="stylesheet" href="vendor/asciinema-player.css">
 <style>
-:root{--navy:#0A1128;--panel:#0E1730;--line:#1E2A4A;--ink:#F8FAFC;--mut:#94A3B8;--cyan:#22D3EE;--violet:#A78BFA}
-*{box-sizing:border-box;margin:0}body{background:var(--navy);color:var(--ink);
-font:16px/1.6 -apple-system,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif}
-.wrap{max-width:1060px;margin:0 auto;padding:0 24px}
-header{display:flex;justify-content:space-between;align-items:center;padding:22px 0}
-.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:22px;letter-spacing:-.5px}
-nav a{color:var(--mut);text-decoration:none;margin-left:26px;font-weight:500}nav a:hover{color:var(--ink)}
-.hero{text-align:center;padding:72px 0 40px;position:relative}
-.hero:before{content:"";position:absolute;inset:0 0 auto;height:520px;pointer-events:none;
-background:radial-gradient(620px 340px at 50% 120px,rgba(167,139,250,.16),transparent 70%)}
-h1{font-size:clamp(40px,7vw,72px);line-height:1.05;letter-spacing:-2px;font-weight:800;position:relative}
-h1 .grad{background:linear-gradient(90deg,var(--cyan),var(--violet));-webkit-background-clip:text;background-clip:text;color:transparent}
-.sub{color:var(--mut);font-size:clamp(17px,2.4vw,21px);max-width:640px;margin:22px auto 34px;position:relative}
-.cta{display:inline-flex;gap:14px;flex-wrap:wrap;justify-content:center;position:relative}
-.btn{padding:14px 28px;border-radius:12px;font-weight:700;text-decoration:none;font-size:16px}
-.btn-p{background:linear-gradient(90deg,var(--cyan),var(--violet));color:#0A1128}
-.btn-s{border:1px solid var(--line);color:var(--ink);background:var(--panel)}
-.demo{margin:56px auto 0;max-width:900px;background:var(--panel);border:1px solid var(--line);
-border-radius:18px;padding:18px;text-align:left;box-shadow:0 30px 80px rgba(0,0,0,.45)}
-.demo .bar{display:flex;gap:8px;margin-bottom:16px}.demo .bar i{width:12px;height:12px;border-radius:50%;background:#334155}
-.demo .ph{border:1.5px dashed var(--line);border-radius:12px;padding:64px 20px;text-align:center;color:var(--mut)}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:64px 0}
-.stat{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:28px;text-align:center}
-.stat b{display:block;font-size:38px;letter-spacing:-1px}
-.stat span{color:var(--mut);font-size:14px;text-transform:uppercase;letter-spacing:1.5px}
-section{padding:40px 0}h2{font-size:32px;letter-spacing:-1px;margin-bottom:20px}
-pre{background:#070D1F;border:1px solid var(--line);border-radius:14px;padding:20px;overflow-x:auto;
-font:15px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#CBD5E1}
-pre .c{color:#64748B}
-table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
-th,td{padding:16px 20px;text-align:left;border-bottom:1px solid var(--line)}
-th{color:var(--mut);font-weight:600}td:first-child{font-weight:600}
-.yes{color:#34D399}.no{color:#64748B}
-footer{border-top:1px solid var(--line);padding:32px 0 48px;color:var(--mut);display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
-.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:0}
-.tabs button{background:var(--panel);color:var(--mut);border:1px solid var(--line);border-bottom:none;
-padding:10px 18px;border-radius:12px 12px 0 0;font:600 15px inherit;cursor:pointer}
-.tabs button[aria-selected=true]{color:var(--ink);background:#070D1F}
+:root{--paper:#F4F1EA;--ink:#0A0A0A;--red:#C8102E;--grey:#5A564C;--rule:#0A0A0A}
+*{box-sizing:border-box;margin:0;border-radius:0!important}
+html{scroll-behavior:smooth}
+body{background:var(--paper);color:var(--ink);
+font:15px/1.55 "SF Mono",ui-monospace,"Cascadia Code",Menlo,Consolas,"Liberation Mono",monospace;
+-webkit-font-smoothing:antialiased}
+::selection{background:var(--ink);color:var(--paper)}
+a{color:var(--ink)}
+.wrap{max-width:1280px;margin:0 auto;padding:0 28px}
+/* masthead: man-page spec bar */
+.mast{background:var(--ink);color:var(--paper);font-size:12px;letter-spacing:.08em;text-transform:uppercase}
+.mast .wrap{display:flex;justify-content:space-between;gap:16px;padding-top:9px;padding-bottom:9px;flex-wrap:wrap}
+.mast a{color:var(--paper);text-decoration:none;border-bottom:2px solid var(--red)}
+.mast b{font-weight:700}
+/* hero: asymmetric datasheet */
+.hero{display:grid;grid-template-columns:minmax(0,6fr) minmax(0,7fr);gap:48px;
+padding:56px 0 48px;border-bottom:3px solid var(--rule)}
+.brand{display:flex;align-items:center;gap:14px;font-size:20px;font-weight:700;letter-spacing:-.02em}
+.brand img{width:48px;height:48px;display:block}
+.brand small{font-size:11px;font-weight:400;color:var(--grey);letter-spacing:.1em;text-transform:uppercase;display:block}
+h1{font-size:clamp(44px,6.2vw,88px);line-height:.98;letter-spacing:-.085em;font-weight:700;
+text-transform:uppercase;margin:36px 0 26px}
+h1 .mb{box-shadow:inset 0 -.14em 0 var(--red)}
+.scope{font-size:16px;max-width:34em}
+.scope b{background:var(--ink);color:var(--paper);padding:0 5px;font-weight:700}
+.install{margin-top:34px;background:var(--ink);color:var(--paper);padding:18px 20px;
+display:flex;align-items:center;gap:16px;box-shadow:8px 8px 0 rgba(10,10,10,.18)}
+.install code{font:inherit;font-size:13px;flex:1;word-break:break-all;line-height:1.6}
+.install code::-webkit-scrollbar{display:none}
+.install .p{color:#9B968A}
+.copy{background:var(--paper);color:var(--ink);border:0;font:inherit;font-size:12px;font-weight:700;
+letter-spacing:.1em;text-transform:uppercase;padding:9px 14px;cursor:pointer;flex:none}
+.copy:active,.copy.done{background:var(--red);color:#fff}
+.cta{display:flex;gap:14px;margin-top:18px;flex-wrap:wrap}
+.btn{border:2px solid var(--ink);padding:11px 20px;text-decoration:none;font-weight:700;
+font-size:13px;letter-spacing:.08em;text-transform:uppercase;background:transparent}
+.btn:hover{background:var(--ink);color:var(--paper)}
+.btn.solid{background:var(--ink);color:var(--paper)}
+.btn.solid:hover{background:var(--red);border-color:var(--red)}
+.note{margin-top:16px;font-size:12.5px;color:var(--grey)}
+figure{margin:0}
+.frame{background:var(--ink);padding:10px;box-shadow:10px 10px 0 rgba(10,10,10,.16)}
+.frame img{display:block;width:100%;height:auto}
+figcaption{font-size:12px;color:var(--grey);margin-top:12px;line-height:1.6}
+figcaption b{color:var(--ink);letter-spacing:.08em}
+/* spec strip */
+.spec{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:3px solid var(--rule)}
+.spec div{padding:26px 24px 22px;border-left:1px solid var(--rule)}
+.spec div:first-child{border-left:0;padding-left:0}
+.spec b{display:block;font-size:clamp(34px,4.4vw,58px);letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
+.spec span{display:block;margin-top:10px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--grey)}
+/* sections: man-page headings */
+section{padding:52px 0 8px}
+h2{font-size:15px;letter-spacing:.22em;text-transform:uppercase;font-weight:700;
+border-bottom:1px solid var(--rule);padding-bottom:10px;margin-bottom:26px;
+display:flex;justify-content:space-between;gap:16px}
+h2 i{font-style:normal;color:var(--grey);letter-spacing:.05em;text-transform:none;font-weight:400}
+.lede{max-width:46em;margin-bottom:24px}
+pre{background:var(--ink);color:#EDE9DF;padding:20px 22px;overflow-x:auto;
+font:inherit;font-size:13.5px;line-height:1.75}
+pre .c{color:#8F8A7D}
+.tabs{display:flex;flex-wrap:wrap;border:2px solid var(--ink);border-bottom:0;width:fit-content;max-width:100%}
+.tabs button{background:transparent;border:0;border-right:1px solid var(--ink);color:var(--ink);
+font:inherit;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
+padding:10px 16px;cursor:pointer}
+.tabs button:last-child{border-right:0}
+.tabs button[aria-selected=true]{background:var(--ink);color:var(--paper);
+box-shadow:inset 0 -3px 0 var(--red)}
 .tabpanel{display:none}.tabpanel.on{display:block}
-.tabpanel pre{border-radius:0 14px 14px 14px}
-.cast{margin:18px 0;background:#070D1F;border:1px solid var(--line);border-radius:14px;padding:10px}
-.cast p{color:var(--mut);font-size:14px;margin:8px 6px 2px}
-@media(max-width:640px){.stats{grid-template-columns:1fr}nav a{margin-left:16px}th,td{padding:12px}}
-</style></head><body><div class="wrap">
-<header>
-  <div class="brand"><svg width="34" height="34" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="10" y1="54" x2="46" y2="12"><stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#A78BFA"/></linearGradient></defs><g fill="url(#g)"><rect x="10" y="14" width="11" height="40" rx="3"/><rect x="10" y="14" width="33" height="9" rx="3"/><rect x="32" y="14" width="11" height="24" rx="3"/><rect x="10" y="29" width="33" height="9" rx="3"/></g><g fill="#A78BFA"><circle cx="49" cy="20" r="3.4"/><circle cx="55.5" cy="12.5" r="2.4" opacity=".75"/><circle cx="60" cy="6" r="1.6" opacity=".5"/></g></svg>plasma</div>
-  <nav><a href="#install">Install</a><a href="#compare">Compare</a><a href="https://github.com/omnilertlab/plasma">GitHub</a></nav>
+.small{font-size:12.5px;color:var(--grey);margin-top:14px;max-width:52em}
+.small code{background:#E7E2D4;padding:0 4px;color:var(--ink)}
+/* live simulation */
+.sim{background:var(--ink);color:#EDE9DF;padding:20px 22px;font-size:13.5px;line-height:1.8;outline:none}
+.sim:focus{box-shadow:inset 0 0 0 2px var(--paper),8px 8px 0 rgba(10,10,10,.18)}
+.sim .hd{color:#8F8A7D}
+.sim .row{white-space:pre;overflow-x:auto;scrollbar-width:none}
+.sim .row::-webkit-scrollbar{display:none}
+.sim .sel{background:var(--paper);color:var(--ink);font-weight:700}
+.sim .denied{display:none;background:var(--red);color:#fff;font-weight:700;
+padding:8px 12px;margin-top:14px;letter-spacing:.04em}
+.sim .denied.on{display:block}
+.keys{margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--grey)}
+.keys button{font:inherit;font-weight:700;background:transparent;border:2px solid var(--ink);
+padding:7px 13px;cursor:pointer;color:var(--ink)}
+.keys button:hover{background:var(--ink);color:var(--paper)}
+kbd{border:1px solid var(--ink);border-bottom-width:3px;padding:0 6px;font:inherit;font-weight:700;color:var(--ink)}
+/* compare: monochrome, numbers do the work */
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:13px 16px;text-align:left;border-bottom:1px solid #CFC9B8;vertical-align:top}
+thead th{border-bottom:3px solid var(--rule);font-size:12px;letter-spacing:.14em;text-transform:uppercase}
+tbody th{font-weight:400;color:var(--grey)}
+td.p{font-weight:700}
+td .no{color:var(--grey)}
+/* honesty */
+.honest{border:3px solid var(--ink);padding:26px 28px;margin-bottom:8px}
+.honest li{margin:0 0 10px 18px}
+.honest li:last-child{margin-bottom:0}
+.cast{border:2px solid var(--ink);padding:10px;background:#fff}
+.cast p{font-size:12px;color:var(--grey);margin:10px 4px 2px}
+footer{border-top:3px solid var(--rule);margin-top:56px;padding:22px 0 44px;
+display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;
+font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--grey)}
+footer a{color:var(--ink)}
+@media(max-width:900px){
+ .hero{grid-template-columns:1fr;gap:36px;padding-top:40px}
+ .spec{grid-template-columns:1fr 1fr}
+ .spec div{padding:20px 16px}.spec div:nth-child(odd){border-left:0;padding-left:0}
+ .spec div:nth-child(-n+2){border-bottom:1px solid var(--rule)}
+ .wrap{padding:0 18px}
+ th,td{padding:11px 10px;font-size:13px}
+ .install{flex-direction:column;align-items:stretch}
+ .install code{white-space:normal;word-break:break-all}
+ h2{flex-direction:column;gap:4px}
+}
+</style></head><body>
+
+<div class="mast"><div class="wrap">
+<span><b>PLASMA(1)</b> &nbsp;v0.3.0 &nbsp;·&nbsp; MIT &nbsp;·&nbsp; written in Blood</span>
+<span id="weight">BINARY: 0.98 MB</span>
+<span><a href="https://github.com/omnilertlab/plasma">github.com/omnilertlab/plasma</a></span>
+</div></div>
+
+<div class="wrap">
+<header class="hero">
+ <div>
+  <div class="brand"><img src="logo.svg" alt="Plasma mark: Blood droplet holding a plasma orb">
+   <span>plasma<small>container tui + safe mcp server</small></span></div>
+  <h1>Your<br>containers.<br><span class="mb">0.98&nbsp;MB.</span></h1>
+  <p class="scope">Plasma attaches to the <b>Docker or Podman daemon you already run</b> —
+  it is the dashboard, not a runtime. Exec shell, inspect, disk-reclaim preview,
+  plain-English OOM diagnostics, and a confirm-gated MCP server for your AI agent.
+  No Electron. No account. No telemetry.</p>
+  <div class="install">
+   <code id="cmd"><span class="p">$</span> curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh</code>
+   <button class="copy" id="copy" type="button">Copy</button>
+  </div>
+  <div class="cta">
+   <a class="btn solid" href="#install">Install</a>
+   <a class="btn" href="https://github.com/omnilertlab/plasma">Star on GitHub</a>
+   <a class="btn" href="#compare">vs lazydocker</a>
+  </div>
+  <p class="note">Docker + Podman verified against real daemons in CI.
+  Colima / OrbStack auto-detected, experimental on real Macs. Linux + macOS, x86_64 + arm64.</p>
+ </div>
+ <figure>
+  <div class="frame"><img src="tui-demo.gif" width="1079" height="600"
+   alt="Plasma TUI recorded in a terminal: navigating containers, why-did-it-die, reclaim preview, inspect, log search, exec shell"></div>
+  <figcaption><b>FIG. 01 — THE ACTUAL BINARY.</b> Recorded 1 Jan 2027 in a PTY against a real
+  Docker daemon (29.4.2, CI): navigate, why-did-it-die on an OOM-killed container, reclaim
+  preview (nothing deleted), inspect, log search, exec into nginx, quit. This GIF is
+  211,193 bytes — a fifth of the binary it shows (blank opening frame trimmed, empty rows cropped). Interactive cast below.</figcaption>
+ </figure>
 </header>
 
-<div class="hero">
-  <h1>Your containers,<br><span class="grad">in about 1 MB.</span></h1>
-  <p class="sub">Plasma is a container dashboard in a single ~1MB binary:
-  exec shell, inspect, disk-reclaim preview, plain-English OOM diagnostics,
-  and a confirm-gated MCP server for your AI agent. No Electron, no account,
-  no telemetry. Works with the Docker or Podman you already run (both verified
-  in CI; Colima/OrbStack experimental) — Plasma is the dashboard, not a runtime.</p>
-  <div class="cta">
-    <a class="btn btn-p" href="#install">Install Plasma</a>
-    <a class="btn btn-s" href="https://github.com/omnilertlab/plasma">★ Star on GitHub</a>
-  </div>
-  <div class="demo"><div class="bar"><i></i><i></i><i></i></div>
-    <div id="tui-cast"></div>
-    <p style="color:var(--mut);font-size:14px;margin-top:10px">Interactive recording: real TUI in a PTY against a real Docker daemon in CI —
-    navigate, why-did-it-die, reclaim preview, inspect, log search, exec shell, back.
-    Press play; scrub freely.</p>
-  </div>
+<div class="spec">
+ <div><b>0.98 MB</b><span>single binary, linux x86_64</span></div>
+ <div><b>~3 MB</b><span>idle RAM, TUI open</span></div>
+ <div><b>~1.2 ms</b><span>cold start</span></div>
+ <div><b>0</b><span>accounts · telemetry · electron</span></div>
 </div>
 
-<div class="stats">
-  <div class="stat"><b>~1 MB</b><span>single binary</span></div>
-  <div class="stat"><b>~3 MB</b><span>idle memory</span></div>
-  <div class="stat"><b>~1.2 ms</b><span>cold start</span></div>
-</div>
+<section id="try">
+ <h2>Try the keys <i>simulation — the real thing is FIG. 01 above</i></h2>
+ <div class="sim" id="sim" tabindex="0" role="application"
+  aria-label="Simulated Plasma container list. Press j and k to move, x to simulate an AI agent trying to delete a container over MCP.">
+  <div class="hd">plasma — 4 containers · RAM 612 MB · reclaimable 6.4 GB</div>
+  <div id="rows"></div>
+  <div class="denied" id="denied">✕ DENIED BY MCP POLICY — agent asked to remove prod-postgres without confirm:true. Nothing was deleted. Volumes and exec are never exposed over MCP.</div>
+ </div>
+ <div class="keys">
+  <span><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>x</kbd> rogue agent tries <code>remove prod-postgres</code> via MCP</span>
+  <button type="button" data-k="j">j ↓</button>
+  <button type="button" data-k="k">k ↑</button>
+  <button type="button" data-k="x">x — agent attack</button>
+ </div>
+</section>
 
-<section id="install"><h2>Install</h2>
-<div class="tabs" role="tablist" aria-label="Install method">
+<section id="install">
+ <h2>Install <i>one file on your PATH</i></h2>
+ <div class="tabs" role="tablist" aria-label="Install method">
   <button role="tab" aria-selected="true" data-tab="t-curl">curl</button>
   <button role="tab" aria-selected="false" data-tab="t-brew">Homebrew</button>
-  <button role="tab" aria-selected="false" data-tab="t-docker">Docker (no install)</button>
+  <button role="tab" aria-selected="false" data-tab="t-docker">Docker</button>
   <button role="tab" aria-selected="false" data-tab="t-nix">Nix</button>
-  <button role="tab" aria-selected="false" data-tab="t-source">Build from source</button>
-</div>
-<div class="tabpanel on" id="t-curl"><pre><span class="c"># one binary, checksum-verified by the installer</span>
+  <button role="tab" aria-selected="false" data-tab="t-source">Source</button>
+ </div>
+ <div class="tabpanel on" id="t-curl"><pre><span class="c"># one binary, checksum-verified by the installer</span>
 curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh
-plasma doctor   <span class="c"># finds your runtime socket</span>
-plasma          <span class="c"># keyboard-first dashboard (e = exec shell)</span>
-plasma reclaim --dry-run   <span class="c"># exact preview, deletes nothing</span></pre></div>
-<div class="tabpanel" id="t-brew"><pre>brew install omnilertlab/tap/plasma
+plasma doctor            <span class="c"># finds your runtime socket</span>
+plasma                   <span class="c"># keyboard-first dashboard (e = exec shell)</span>
+plasma reclaim --dry-run <span class="c"># exact preview, deletes nothing</span></pre></div>
+ <div class="tabpanel" id="t-brew"><pre>brew install omnilertlab/tap/plasma
 plasma doctor
 plasma</pre></div>
-<div class="tabpanel" id="t-docker"><pre><span class="c"># trial without installing — FROM scratch image, one static binary.
+ <div class="tabpanel" id="t-docker"><pre><span class="c"># trial without installing — FROM scratch image, one static binary.
 # Socket access is root-equivalent: read SECURITY.md first.</span>
 docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
   ghcr.io/omnilertlab/plasma doctor
 docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro \
   ghcr.io/omnilertlab/plasma          <span class="c"># the TUI</span></pre></div>
-<div class="tabpanel" id="t-nix"><pre>nix run github:omnilertlab/plasma -- doctor
+ <div class="tabpanel" id="t-nix"><pre>nix run github:omnilertlab/plasma -- doctor
 nix profile install github:omnilertlab/plasma</pre></div>
-<div class="tabpanel" id="t-source"><pre><span class="c"># Blood 0.0.29, pinned — or just: docker build -t plasma .</span>
+ <div class="tabpanel" id="t-source"><pre><span class="c"># Blood 0.0.29, pinned — or just: docker build -t plasma .</span>
 curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.29
 git clone https://github.com/omnilertlab/plasma &amp;&amp; cd plasma
 blood build --release --opt=z --lto=full -o plasma</pre></div>
-<p style="color:var(--mut);margin-top:14px;font-size:14px">Release binaries carry GitHub build-provenance attestations. Verify before you run:
-<code>gh attestation verify plasma-linux-x86_64 --repo omnilertlab/plasma</code>
-(macOS builds are ad-hoc signed, not notarized — no Apple Developer ID yet.)</p>
+ <p class="small">Release binaries carry GitHub build-provenance attestations. Verify before you run:
+ <code>gh attestation verify plasma-linux-x86_64 --repo omnilertlab/plasma</code>
+ (macOS builds are ad-hoc signed, not notarized — no Apple Developer ID yet.)</p>
 </section>
 
-<section id="mcp"><h2>MCP for AI agents</h2>
-<p style="color:var(--mut);margin-bottom:18px">Your agent can list, inspect, diagnose and preview reclaim.
-Writes are confirm-gated — only a real JSON <code>true</code> counts — and volumes
-are never deleted, exec never exposed, via MCP.</p>
-<div class="tabs" role="tablist" aria-label="MCP client">
+<section id="mcp">
+ <h2>MCP for AI agents <i>reads free, writes confirm-gated</i></h2>
+ <p class="lede">Your agent can list, inspect, diagnose and preview reclaim. Writes need a real
+ JSON <code>true</code> — <code>"true"</code> and <code>1</code> are refused. Volumes are never
+ deleted and exec is never exposed via MCP. Then ask it: <i>“Why is my disk full, and what can
+ I safely reclaim?”</i> — it answers with exact gigabytes.</p>
+ <div class="tabs" role="tablist" aria-label="MCP client">
   <button role="tab" aria-selected="true" data-tab="m-code">Claude Code</button>
   <button role="tab" aria-selected="false" data-tab="m-desktop">Claude Desktop</button>
   <button role="tab" aria-selected="false" data-tab="m-cursor">Cursor</button>
   <button role="tab" aria-selected="false" data-tab="m-docker">Via Docker</button>
+ </div>
+ <div class="tabpanel on" id="m-code"><pre>claude mcp add plasma -- plasma mcp</pre></div>
+ <div class="tabpanel" id="m-desktop"><pre><span class="c"># claude_desktop_config.json</span>
+{ "mcpServers": { "plasma": { "command": "plasma", "args": ["mcp"] } } }</pre></div>
+ <div class="tabpanel" id="m-cursor"><pre><span class="c"># .cursor/mcp.json</span>
+{ "mcpServers": { "plasma": { "command": "plasma", "args": ["mcp"] } } }</pre></div>
+ <div class="tabpanel" id="m-docker"><pre>{ "mcpServers": { "plasma": {
+  "command": "docker",
+  "args": ["run", "--rm", "-i",
+           "-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
+           "ghcr.io/omnilertlab/plasma", "mcp"] } } }</pre></div>
+ <div class="cast" style="margin-top:22px"><div id="mcp-cast"></div>
+ <p>FIG. 02 — real MCP stdio session against a real Docker daemon in CI: reclaim preview,
+ an unconfirmed execute refused, a stop refused then approved. Long payloads truncated
+ for legibility, marked in the recording. The TUI cast is
+ <a href="tui-demo.cast">tui-demo.cast</a> — play it with <code>asciinema play</code>.</p></div>
+</section>
+
+<section id="compare">
+ <h2>Plasma vs lazydocker <i>measured by us, method published</i></h2>
+ <table>
+  <thead><tr><th></th><th>Plasma</th><th>lazydocker v0.25.2</th></tr></thead>
+  <tbody>
+  <tr><th>Binary size</th><td class="p">0.98 MB</td><td>12.85 MB</td></tr>
+  <tr><th>Idle RAM (TUI)</th><td class="p">~3 MB</td><td>~18–20 MB</td></tr>
+  <tr><th>Cold start</th><td class="p">~1.2 ms</td><td>41–46 ms</td></tr>
+  <tr><th>Exec shell / inspect / log search</th><td class="p">yes</td><td>yes</td></tr>
+  <tr><th>Disk reclaim, exact dry-run preview</th><td class="p">yes, volumes separate</td><td>bulk prune, no preview</td></tr>
+  <tr><th>Why did it die? (plain English)</th><td class="p">yes</td><td>status + logs</td></tr>
+  <tr><th>Built-in MCP for AI agents</th><td class="p">confirm-gated</td><td><span class="no">no</span></td></tr>
+  <tr><th>--json / CI exit codes</th><td class="p">yes</td><td><span class="no">no</span></td></tr>
+  <tr><th>Podman</th><td class="p">verified in CI</td><td>unofficial</td></tr>
+  <tr><th>Compose views, image layers, mouse UI</th><td><span class="no">not yet</span></td><td class="p">yes — lazydocker does more</td></tr>
+  </tbody>
+ </table>
+ <p class="small">Fixture + real-daemon (20 containers, 60 s) methods and full numbers in
+ <a href="https://github.com/omnilertlab/plasma/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md</a>.
+ If you want lazydocker's feature set, use lazydocker — ~18–20 MB RAM is fine on most machines.
+ Plasma is for seeing what containers cost, reclaiming disk safely, and letting your agent help.</p>
+</section>
+
+<section id="honesty">
+ <h2>Honesty box <i>read before you star</i></h2>
+ <div class="honest"><ul>
+  <li><b>Plasma is new (v0.3) and Blood is early pre-alpha</b> (pinned 0.0.29). Expect bugs — please file them.</li>
+  <li><b>Not a runtime.</b> It cannot shrink your Docker Desktop VM's RAM. Keep OrbStack / Colima / Podman; Plasma sits on top.</li>
+  <li><b>Colima / OrbStack are experimental</b> on real Macs — socket paths auto-detected, CI-tested with fake HOME; a <code>plasma doctor</code> dump in an issue fixes it fast.</li>
+  <li><b>Local socket only.</b> No TLS, no remote hosts, no phone-home. What Plasma does with your socket is spelled out in
+  <a href="https://github.com/omnilertlab/plasma/blob/main/SECURITY.md">SECURITY.md</a> — socket access is root-equivalent, whoever holds it.</li>
+  <li><b>Nothing deletes without a preview.</b> Volumes are off by default and need a typed <code>DELETE VOLUMES</code>.</li>
+ </ul></div>
+</section>
+
+<footer>
+ <span>Plasma by OmniLertLab · MIT · no account, no telemetry</span>
+ <span><a href="https://github.com/omnilertlab/plasma">GitHub</a> ·
+ <a href="https://github.com/omnilertlab/plasma/releases">Releases</a> ·
+ <a href="https://github.com/omnilertlab/plasma/blob/main/SECURITY.md">Security</a></span>
+</footer>
 </div>
-<div class="tabpanel on" id="m-code"><pre>claude mcp add plasma -- plasma mcp</pre></div>
-<div class="tabpanel" id="m-desktop"><pre><span class="c"># claude_desktop_config.json</span>
-{
-  "mcpServers": {
-    "plasma": { "command": "plasma", "args": ["mcp"] }
-  }
-}</pre></div>
-<div class="tabpanel" id="m-cursor"><pre><span class="c"># .cursor/mcp.json</span>
-{
-  "mcpServers": {
-    "plasma": { "command": "plasma", "args": ["mcp"] }
-  }
-}</pre></div>
-<div class="tabpanel" id="m-docker"><pre>{
-  "mcpServers": {
-    "plasma": {
-      "command": "docker",
-      "args": ["run", "--rm", "-i",
-               "-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
-               "ghcr.io/omnilertlab/plasma", "mcp"]
-    }
-  }
-}</pre></div>
-<div class="cast"><div id="mcp-cast"></div>
-<p>Real MCP stdio session against a real Docker daemon in CI: reclaim preview,
-an unconfirmed execute refused, a stop refused then approved. Long payloads
-truncated for legibility, marked in the recording.</p></div>
-</section>
 
-<section id="compare"><h2>Plasma vs lazydocker</h2>
-<table>
-<tr><th></th><th>Plasma</th><th>lazydocker</th></tr>
-<tr><td>Binary size</td><td class="yes">~0.98 MB</td><td>12.85 MB</td></tr>
-<tr><td>Idle RAM (TUI)</td><td class="yes">~3 MB</td><td>~18–20 MB</td></tr>
-<tr><td>Cold start</td><td class="yes">~1.2 ms</td><td>41–46 ms</td></tr>
-<tr><td>Exec shell / inspect / log search</td><td class="yes">Yes</td><td class="yes">Yes</td></tr>
-<tr><td>Disk reclaim with exact dry-run preview</td><td class="yes">Yes, volumes separate</td><td>Bulk prune, no preview</td></tr>
-<tr><td>Why did it die? (plain English)</td><td class="yes">Yes</td><td>Status + logs</td></tr>
-<tr><td>Built-in MCP for AI agents</td><td class="yes">Confirm-gated</td><td class="no">No</td></tr>
-<tr><td><code>--json</code> / CI</td><td class="yes">Yes</td><td class="no">No</td></tr>
-<tr><td>Podman</td><td class="yes">Verified in CI</td><td>Unofficial</td></tr>
-<tr><td>Compose views, image layers, mouse UI</td><td class="no">Not yet</td><td class="yes">Yes — lazydocker does more</td></tr>
-</table>
-<p style="color:var(--mut);margin-top:14px;font-size:14px">Measured by us against lazydocker v0.25.2 —
-fixture and real-daemon (20 containers, 60 s) methods and full numbers in
-<a href="https://github.com/omnilertlab/plasma/blob/main/docs/BENCHMARKS.md" style="color:var(--cyan)">docs/BENCHMARKS.md</a>.
-If you want lazydocker's feature set, use lazydocker — it costs ~18–20 MB RAM, fine on most machines.
-Plasma is for seeing what containers cost, reclaiming disk safely, and letting your agent help.</p>
-</section>
-
-<footer><span>Plasma by OmniLertLab · <a href="https://github.com/omnilertlab/plasma/blob/main/SECURITY.md" style="color:var(--cyan)">Security model</a></span><span>Written in Blood · MIT · No account, no telemetry</span></footer>
 <script src="vendor/asciinema-player.min.js"></script>
 <script>
 document.querySelectorAll('.tabs').forEach(function(tabs){
   tabs.querySelectorAll('button').forEach(function(btn){
-    btn.addEventListener('click', function(){
-      tabs.querySelectorAll('button').forEach(function(b){ b.setAttribute('aria-selected','false'); });
+    btn.addEventListener('click',function(){
+      tabs.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-selected','false')});
       btn.setAttribute('aria-selected','true');
-      var panel = document.getElementById(btn.dataset.tab);
-      var sib = panel.parentElement.querySelectorAll('.tabpanel');
-      sib.forEach(function(p){ p.classList.remove('on'); });
+      var panel=document.getElementById(btn.dataset.tab);
+      panel.parentElement.querySelectorAll('.tabpanel').forEach(function(p){p.classList.remove('on')});
       panel.classList.add('on');
     });
   });
 });
-if (window.AsciinemaPlayer) {
-  AsciinemaPlayer.create('tui-demo.cast', document.getElementById('tui-cast'),
-    {cols: 110, rows: 36, autoPlay: false, preload: true, theme: 'asciinema'});
-  AsciinemaPlayer.create('mcp-demo.cast', document.getElementById('mcp-cast'),
-    {cols: 110, rows: 36, autoPlay: false, preload: true, theme: 'asciinema'});
+var copyBtn=document.getElementById('copy');
+copyBtn.addEventListener('click',function(){
+  var text='curl -fsSL https://raw.githubusercontent.com/omnilertlab/plasma/main/install.sh | sh';
+  function done(){copyBtn.textContent='Copied';copyBtn.classList.add('done');
+    setTimeout(function(){copyBtn.textContent='Copy';copyBtn.classList.remove('done')},1800);}
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done,function(){fallback()});
+  }else fallback();
+  function fallback(){var t=document.createElement('textarea');t.value=text;
+    document.body.appendChild(t);t.select();try{document.execCommand('copy')}catch(e){}
+    document.body.removeChild(t);done();}
+});
+/* page weight, printed like a datasheet */
+try{var kb=(new Blob([document.documentElement.outerHTML]).size/1024).toFixed(1);
+  document.getElementById('weight').textContent='PAGE: '+kb+' KB HTML · BINARY: 0.98 MB';}catch(e){}
+/* labelled keyboard simulation */
+var data=[
+ ['web','nginx:1.27','running','41 MB','0.4%'],
+ ['prod-postgres','postgres:16','running','388 MB','2.1%'],
+ ['worker-old','app:build-118','exited 137 · OOMKilled','—','—'],
+ ['redis','redis:7','running','18 MB','0.1%']];
+var sel=0,rowsEl=document.getElementById('rows'),denied=document.getElementById('denied');
+function pad(s,n){s=String(s);while(s.length<n)s+=' ';return s}
+function render(){
+  rowsEl.innerHTML=data.map(function(r,i){
+    var line=(i===sel?'▸ ':'  ')+pad(r[0],16)+pad(r[1],18)+pad(r[2],24)+pad(r[3],9)+r[4];
+    return '<div class="row'+(i===sel?' sel':'')+'">'+line.replace(/</g,'&lt;')+'</div>';
+  }).join('');
+}
+function act(k){
+  if(k==='j')sel=Math.min(data.length-1,sel+1);
+  else if(k==='k')sel=Math.max(0,sel-1);
+  else if(k==='x'){denied.classList.add('on');return;}
+  else return;
+  denied.classList.remove('on');render();
+}
+render();
+document.getElementById('sim').addEventListener('keydown',function(e){
+  if('jkx'.indexOf(e.key)>-1){e.preventDefault();act(e.key);}
+});
+document.querySelectorAll('.keys button').forEach(function(b){
+  b.addEventListener('click',function(){act(b.dataset.k);document.getElementById('sim').focus();});
+});
+if(window.AsciinemaPlayer){
+  AsciinemaPlayer.create('mcp-demo.cast',document.getElementById('mcp-cast'),
+    {cols:104,rows:24,autoPlay:false,preload:true,theme:'asciinema'});
 }
 </script>
-</div></body></html>
+</body></html>
